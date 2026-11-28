@@ -4,6 +4,16 @@
 
 发布渠道：npm [`@aeroscis/dsh-temptask`](https://www.npmjs.com/package/@aeroscis/dsh-temptask) · 源码 <https://github.com/Aeroscis/dsh-temptask>
 
+## [未发布]
+
+### 新增：插件市场详情页截图
+
+- **新增 `screenshots.json` 与 `assets/screenshots/sidebar.png`**：声明市场详情页展示的截图，
+  画面是侧边栏顶部——「新建会话」下面那一行「临时任务」，以及它右侧的清理、转正、
+  打开根目录、说明、设置五个按钮。换图推本仓库即可，不用再提集市 PR。
+- 这两个文件不进 npm 包（`files` 白名单里没有它们）：市场从 GitHub 读取，
+  打进 tarball 只会让包变大。
+
 ## [0.7.2] — 2026-11-17
 
 ### 修复：聊天模式仍然能看到 `working_directory` 和第三方工具
