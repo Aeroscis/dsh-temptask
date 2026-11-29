@@ -16,6 +16,9 @@
 - **`scripts/check-pack.mjs` 增加一条元数据检查**：核对 `exports` 的两条导出、两份 locale 的
   `meta.title` 与非空 `meta.description`、`icon.svg` 的体积与内容（≤256 KiB、合法 SVG、
   不含文字/外链图片/样式/脚本）。run-deck 早就有这条检查，temptask 没有——所以缺了这么久没人发现。
+- **插件列表标题带上包名**：`meta.title` 中文改为「临时任务 (dsh-temptask)」，英文保持
+  「Temporary tasks」。插件管理器那一行只显示这个标题，只写「临时任务」时对不上装的是哪个包；
+  这个写法与已装的 dsh-dream-skin、另外两个插件一致。界面内文案另走一套 locale 字典，不受影响。
 
 ### 新增：插件市场详情页截图
 
