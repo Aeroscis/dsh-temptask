@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <!-- 临时任务：一个文件夹，右下角一枚时钟（"有时限的目录"）。
+       与侧边栏那一行用的 TemporaryTaskMark 同一母题，装完插件后界面内外认得是同一件事。
+       时钟与文件夹之间留一圈透明缺口，免得两根线在小尺寸下糊成一团。 -->
+  <mask id="tt-gap" maskUnits="userSpaceOnUse" x="0" y="0" width="36" height="36">
+    <rect width="36" height="36" fill="#fff"/>
+    <circle cx="25.4" cy="24.6" r="7.6" fill="#000"/>
+  </mask>
+  <g mask="url(#tt-gap)" stroke="#C98021" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M4.6 11.6a2.4 2.4 0 0 1 2.4-2.4h5l2.3 2.9h9.5a2.4 2.4 0 0 1 2.4 2.4v9.9a2.4 2.4 0 0 1-2.4 2.4H7a2.4 2.4 0 0 1-2.4-2.4z"/>
+  </g>
+  <circle cx="25.4" cy="24.6" r="5.4" stroke="#C98021" stroke-width="2"/>
+  <path d="M25.4 21.9v2.9l2 1.2" stroke="#C98021" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -8,6 +8,8 @@
     ".": "./lib/index.js",
     "./chat-preset": "./lib/chat-preset.js",
     "./client": "./client/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -16,6 +18,8 @@
     "client",
     "src",
     "scripts",
+    "locale/*.json",
+    "icon.svg",
     "cordis.patch.yml",
     "tsconfig.json",
     "tsconfig.client.json",

@@ -6,6 +6,17 @@
 
 ## [未发布]
 
+### 新增：插件行图标与展示元数据
+
+- **插件管理器里这一行此前没有图标**：包没有 `icon.svg`、没有 `locale/`，`exports` 里也没有
+  `./icon` 与 `./locale/*.json`，宿主读不到展示元数据，于是这一行长期显示默认图案、标题回落到包名。
+  现在补齐三样：`icon.svg`（文件夹 + 时钟，与侧边栏那一行用的自绘标记同一母题）、
+  `locale/en.json` 与 `locale/zh.json`（`meta.title` / `meta.description`）、以及两处 `exports`。
+  图标必须留在 `files` 白名单里，否则源码目录里看得见、装到你机器上就没了。
+- **`scripts/check-pack.mjs` 增加一条元数据检查**：核对 `exports` 的两条导出、两份 locale 的
+  `meta.title` 与非空 `meta.description`、`icon.svg` 的体积与内容（≤256 KiB、合法 SVG、
+  不含文字/外链图片/样式/脚本）。run-deck 早就有这条检查，temptask 没有——所以缺了这么久没人发现。
+
 ### 新增：插件市场详情页截图
 
 - **新增 `screenshots.json` 与 `assets/screenshots/sidebar.png`**：声明市场详情页展示的截图，
@@ -13,6 +24,14 @@
   打开根目录、说明、设置五个按钮。换图推本仓库即可，不用再提集市 PR。
 - 这两个文件不进 npm 包（`files` 白名单里没有它们）：市场从 GitHub 读取，
   打进 tarball 只会让包变大。
+
+### 新增：集市卡片图标
+
+- **`assets/icon-180.png`**：集市条目 yml 的 `icon` 字段要一张 GitHub 托管的**位图**
+  （SVG 不收），所以从同一母题另出一张 180px 的图。这张图同样不进 npm 包——
+  市场从仓库默认分支读，与 `screenshots.json` 一个道理。
+- 条目本体（`market/Aeroscis__dsh-temptask.yml`）是本仓库里的副本，真正生效的还是
+  awesome-dsh-plugin 里那份，改描述要两边同步。
 
 ## [0.7.2] — 2026-11-17
 
