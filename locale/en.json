@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Temporary tasks (dsh-temptask)",
+    "title": "Temporary tasks",
     "description": "A row at the top of the sidebar that opens a throwaway workspace and its own session in one click: each task is a timestamped directory under the task root, so it lives in the sidebar as a native workspace with the usual expand, archive and search. Rename it, move it to a permanent folder and carry the conversation over when it turns into something worth keeping; cleaning up deletes only subdirectories of the task root."
   }
 }
