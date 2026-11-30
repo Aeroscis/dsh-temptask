@@ -83,6 +83,38 @@ DSH 的树按「工作区归属」分组，而会话归到某个工作区当且�
 **必须与本行的 `settings.section` 用同一个 id** 才会被渲染。本插件注册了它（同一个自绘标记，
 与侧边栏那一行对得上）；老宿主没有这个槽位，`slots.inject` 的等待就不触发，不注册也不报错。
 
+### 转正入口只挂在工作区节点上（0.7.3 归位）
+
+DSH 的模型里**工作区是一等公民**，会话只是挂在它下面的条目。临时任务就是临时**工作区**，
+所以转正这个动作只能挂在工作区节点上。历史两版都错了层级：
+
+| 版本 | 挂在哪 | 结局 |
+| --- | --- | --- |
+| ≤ 0.7.2 | 会话行尾悬停爱心（`sidebar.workspaces.session.row.action`，order 150） | 撤掉 |
+| 0.7.3 前一版 | 会话 "…" 菜单（`sidebar.workspaces.session.menu.item`，order 500） | 撤掉 |
+| 0.7.3 | **工作区节点右键菜单**（`ctx.contextMenus.register`，target: `workspace`，order 250） | 唯一入口 |
+
+两次错位的共同症状：任务节点被删、会话掉进「未分组」后，`/state` 的账本
+（`workspace.sessionIds` ∪ 记录兜底）仍然认得这条会话，于是会话级入口在未分组桶里冒出来——
+2026-11-30 用户归档未分组会话时被突然出现的桃心吓到，就是这个。给会话级入口补
+`workspacePresent` 判断只是打补丁：只要入口还在会话上，就迟早会问出
+「这是给哪条会话转正」这种没有答案的问题。
+
+工作区右键菜单是宿主的公开贡献点：`dsh-client-ui-context-menu` 通过
+`ctx.provide('contextMenus', …)` 暴露服务，官方自己的 rename（order 100）与 delete（order 300）
+就用 `target: 'workspace'` 注册，第三方条目按 order 与官方条目合并进同一个菜单。
+本插件注册 order 250——rename 之后、delete 之前，危险动作永远垫底。`resolve` 在每次右键时执行：
+按 `workspaceId` 反查任务记录，不是本插件登记的节点就返回空数组（官方用同一机制做能力门控）。
+菜单图标的字形从 `contextMenu.icon` 槽（`kind: keyed`）按 key 投影：条目给
+`icon: { key: 'dsh-temptask.workspace-promote' }`，同槽注册一枚自绘爱心。图标槽注册不挑剔宿主
+（槽缺失时只是菜单行没有图）；菜单服务本身则按可选服务对待——宿主没有 `ctx.contextMenus`
+时整个入口不存在，什么都不注册、也不报错，转正改走侧边栏那一行的 ♥ 与 `/temptask promote`。
+
+`/state` 的共享快照（StateCache）因此保留：`resolve` 必须是同步的（宿主要当场决定菜单项），
+任务表得有人先行拉好——那条既有的 2.5 秒轮询继续当唯一刷新源。转正一个**没有节点**的任务
+仍然支持（侧边栏 ♥ 的「显示全部」、`/temptask promote`）：`describe` / `carry` 的兜底
+`sessionId` 语义不能动，那是「挑一条有内容的会话复刻历史」用的，与入口层级是两件事。
+
 ### 侧边栏入口挂在哪：为什么不是面板列表
 
 官方把**面板列表放在侧栏的滚动视口里**（`SidebarRoot.tsx` 的注释写明了展开态视口的用途：
@@ -149,8 +181,9 @@ border-box，主区因此正好 36，填满行的内容盒），以及宽栏那�
         │                      「新建会话」按钮下方，同进同退）   │
         │ sidebar.panellist    → 同一个入口的退路（宿主没有上面   │
         │                      那个槽位时；位置在面板列表里）     │
-        │ sidebar.workspaces.session.menu.item                 │
-        │                      → 会话行上的「转正此任务」        │
+        │ contextMenus(target: workspace)                      │
+        │                      → 工作区节点右键「转正…」（唯一入口）│
+        │ contextMenu.icon     → 上一条菜单项的爱心字形（keyed）  │
         │ shell.overlay        → 说明 / 清理框 / **转正模态** / 齿轮 │
         │ settings.section     → 配置卡片 + 清理入口             │
         │ settings.section.icon→ 上面那一行在设置页导航里的图标   │
@@ -393,9 +426,9 @@ border-box，主区因此正好 36，填满行的内容盒），以及宽栏那�
       `projections.values.agentPreset`）、`agentPresets.resolve/mount`、
       `agentDefaultModel.currentSelection`、`configEditor.edit`、`webServer.register`
       （`kind: 'exact' | 'prefix'`）、`commands.register`；
-      客户端插槽 `sidebar.panellist` / `main` / `shell.overlay` / `settings.section` /
-      `sidebar.workspaces.session.menu.item` / `sidebar.workspaces.session.row.action`
-      **六个都还在**（会话行那两个是本版本新用上的，见 §2）；
+      客户端插槽 `sidebar.panellist` / `main` / `shell.overlay` / `settings.section` 都还在；
+      会话行那两个（`sidebar.workspaces.session.menu.item` / `…session.row.action`）照样存在，
+      但本插件 0.7.3 起不再使用——转正只走工作区右键菜单，见 §2；
     - **种子语义仍逐字节一致**：`check:seed-parity` 对着 `dsh-session@0.2.1-rc.2` 的真实
       `buildForkSeed` 跑 10 项全过（含从 `dsh-api-session-controller` 里切出边界函数现场编译比对）。
   - `0.2.2-rc.1`（桌面版 `DSH NEXT` 2.0.22-next 内置的运行时，**本次适配**；`dsh-desktop-next`
@@ -502,9 +535,10 @@ pnpm check         # typecheck + build + check:pack + smoke + check:registration
 `carry=false` 走官方 `sessionController`（不碰种子）；两条降级链（读不到事件流 / 没有已完成回合）
 都必须**如实说明原因**且转正照常完成；命令通道先预览后执行、预览阶段目录不动）。
 
-`scripts/smoke-client.mjs`（**59 项**）按 DSH 的方式装载 `client/client.js`
+`scripts/smoke-client.mjs`（**62 项**）按 DSH 的方式装载 `client/client.js`
 （`window.__ModuleLoader__`），断言工厂**只** `require("react")`（任何对宿主包的 require 都会让这条桩
-直接失败）、注册了「那一行 + 兜底空面板 + 浮层×2 + 设置卡片 + **会话行菜单项 + 会话行悬停按钮**」、
+直接失败）、注册了「那一行 + 兜底空面板 + 浮层×2 + 设置卡片」、
+**转正没有任何会话级槽位**（两个历史槽位都被钉成禁止项）、
 **面板行的 `order` 取负值**（排到官方「插件」面板行 `order: 0` 之前，紧贴「新建会话」）、
 **行的 `label` 是 i18n thunk：切换语言后再取必须得到另一种语言**（官方 `PanelRow` 每次投影都会重读它）、
 宽栏那行自己的标签文字只出现一次、**六个**自绘字形（断言 `data-tt-icon` / `data-tt-mark`，
@@ -516,7 +550,7 @@ pnpm check         # typecheck + build + check:pack + smoke + check:registration
 **清理确认框按策略如实描述并标出「运行中」**、`settingsScope` 与 `locale` 缺失时各自降级，
 并把各组件真渲染一遍（`react-dom/server`）。
 
-**转正的客户端覆盖**（19 项）：面板默认值（`新目录名` = **会话标题洗成合法目录名** → 摘要 →
+**转正的客户端覆盖**（18 项）：面板默认值（`新目录名` = **会话标题洗成合法目录名** → 摘要 →
 时间戳、`目标父目录` = localStorage 优先、其次 `/state` 的 `home`、成功后写回）、
 **认人**（`describeTask` 三级回落、`visiblePromoteTasks` 的"默认只给有节点的 / 全都没有时退回全部"、
 `folderNameFromText` 按 host 的 `validateName` 规则洗非法字符·空白·结尾点·Windows 保留名·超长，
@@ -524,9 +558,10 @@ pnpm check         # typecheck + build + check:pack + smoke + check:registration
 预选（tray 带过来的 taskId / 无效 taskId 回落）、空列表空态、表单 → 确认 → 结果卡三步、
 提交体固定带 `confirm: true` 且字段正确、
 失败时 `message` 与 `hint` **都**渲染进表单（`TARGET_EXISTS` / `DIR_BUSY` 判据来自 `data-tt-promote-error`）、
-**会话行菜单项对「非任务会话」返回 null、对「任务会话」能打开面板并预选**、悬停按钮同款判据、
-两个槽位的注册 `id` / `order`、目录选择器的四种形态（桌面全局 / `remote.directoryPicker` /
-都没有 → 隐藏「浏览…」，以及取消与失败）、爱心按钮在宽栏出现、窄栏不出现。
+**工作区右键菜单**（`resolve` 按 `workspaceId` 反查、非本插件的任务与快照缺席时都返回空数组、
+order 250、有菜单服务时同时注册 `contextMenu.icon` 且 key 带包命名空间；没有菜单服务时两者都不注册
+且不报错）、目录选择器的四种形态（桌面全局 / `remote.directoryPicker` / 都没有 → 隐藏「浏览…」，
+以及取消与失败）、爱心按钮在宽栏出现、窄栏不出现。
 
 **候选列表的 host 覆盖**（4 项）：`/candidates` 带上标题（读官方 `title` 投影）与首条消息摘要
 （跳过只有附件的空消息、压平空白、超长截断）、`sessionCount`、读满上限后如实报告 `skipped`、
