@@ -127,6 +127,7 @@ function createClientStub({
   withLocale = true,
   withConfigForms = true,
   withUiWorkspace = true,
+  withContextMenus = undefined,
   configFormAccepts = true,
 } = {}) {
   const registrations = [];
@@ -174,6 +175,20 @@ function createClientStub({
   };
   const ctx = {
     logger: { info: () => {}, warn: () => {} },
+    /**
+     * 桩 `inject`：真实宿主会在服务就绪后回调。
+     *
+     * 这里默认**按 get 能不能拿到**决定是否立即回调——这正是不含 contextMenus 的宿主上的
+     * 行为（回调永不触发）。需要模拟「服务晚到」的用例会自己换掉它。
+     */
+    inject(names, callback) {
+      const ready = names.every((name) => ctx.get(name) !== undefined);
+      if (ready) {
+        const disposer = callback(ctx);
+        return typeof disposer === 'function' ? disposer : () => {};
+      }
+      return () => {};
+    },
     get(name) {
       if (name === 'slots') return slots;
       if (name === 'locale') return withLocale ? locale : undefined;
@@ -196,6 +211,7 @@ function createClientStub({
           },
         };
       }
+      if (name === 'contextMenus' && withContextMenus) return withContextMenus;
       return undefined;
     },
     effect(fn) {
@@ -253,7 +269,7 @@ function overlayOf(id) {
   return entry;
 }
 
-check('apply 注册：入口一行（顶部挂法）/ 兜底空面板 / 浮层 ×2 / 官方会话行槽位 ×2 / 设置卡片与它的图标', () => {
+check('apply 注册：入口一行（顶部挂法）/ 兜底空面板 / 浮层 ×2 / 设置卡片与它的图标', () => {
   assert.deepEqual(
     registrations.map((item) => item.options.name),
     [
@@ -263,9 +279,6 @@ check('apply 注册：入口一行（顶部挂法）/ 兜底空面板 / 浮层 �
       'main',
       'shell.overlay',
       'shell.overlay',
-      // 转正的两个官方会话行入口：都由 ui-workspace 声明，所以同样走 slots.inject 注册
-      'sidebar.workspaces.session.menu.item',
-      'sidebar.workspaces.session.row.action',
       'settings.section',
       // 0.2.2 起设置页给每个 section 行渲染图标；没有这个槽位的宿主上 inject 永不触发
       'settings.section.icon',
@@ -275,6 +288,24 @@ check('apply 注册：入口一行（顶部挂法）/ 兜底空面板 / 浮层 �
   assert.equal(entryOf('main').options.key, 'dsh-temptask', '面板行的 id 必须与 main 的 key 同名');
   assert.ok(overlayOf('dsh-temptask-tray') !== undefined);
   assert.ok(overlayOf('dsh-temptask-pending-open') !== undefined);
+});
+
+check('转正没有任何会话级槽位：工作区是一等公民，动作只挂工作区节点', () => {
+  // 回归：0.7.0 挂过 `sidebar.workspaces.session.row.action`（行尾悬停爱心），
+  // 0.7.3 前一版挂过 `sidebar.workspaces.session.menu.item`（会话 "…" 菜单项）。
+  // 两版都会在「未分组」的孤儿会话上冒出来——任务节点删了、账本还认得它，
+  // 于是工作区级动作被错画到会话上。这条判据把两个槽位一起钉死。
+  const forbidden = [
+    'sidebar.workspaces.session.row.action',
+    'sidebar.workspaces.session.menu.item',
+  ];
+  for (const name of forbidden) {
+    assert.equal(
+      registrations.some((item) => item.options.name === name),
+      false,
+      `${name} 不该再被注册：转正的对象是临时工作区，不是会话`,
+    );
+  }
 });
 
 check('两种挂法只留一个：声明顺序反过来（先面板列表、后顶部那一行）也不会双份', () => {
@@ -871,8 +902,6 @@ check('配置通道缺失时也注册全部插槽：设置卡片与转正入口�
       'main',
       'shell.overlay',
       'shell.overlay',
-      'sidebar.workspaces.session.menu.item',
-      'sidebar.workspaces.session.row.action',
       'settings.section',
       'settings.section.icon',
     ],
@@ -1392,76 +1421,7 @@ check('转正失败：message 与 hint 一起显示在表单里（不能只飘�
   assert.ok(markup.includes('TARGET_EXISTS'), '错误码也要看得见，便于排查是 host 哪一类拒绝');
 });
 
-check('会话归属反查用 sessionIds（任务名下的旧会话同样算，不只看最后一条）', () => {
-  const state = stateWith(promoteTasks);
-  assert.equal(internals.findTaskBySession(state, 's-old')?.id, 'a');
-  assert.equal(internals.findTaskBySession(state, 's-live-2')?.id, 'b');
-  assert.equal(internals.findTaskBySession(state, 's-unknown'), undefined, '不是任务名下的会话 → 反查为空');
-  assert.equal(internals.findTaskBySession(null, 's-old'), undefined, '快照还没到时不做任何断言');
-  assert.equal(internals.findTaskBySession(state, ''), undefined);
-
-  // 回归：host 半边是旧版（还没重启）时 sessionIds 会缺席。这一路跑在官方会话行的渲染里，
-  // 必须只是"认不出来"，绝不能抛——抛了会把整个侧边栏拖下水。
-  const staleHost = stateWith([{ ...promoteTasks[0], sessionIds: undefined }]);
-  assert.equal(internals.findTaskBySession(staleHost, 's-old'), undefined);
-});
-
-check('会话行菜单项：非任务会话渲染 null，任务会话渲染出「转正…」', () => {
-  const cache = internals.createStateCache();
-  cache.set(stateWith(promoteTasks));
-
-  const miss = render(internals.PromoteSessionMenuItem, {
-    sessionId: 's-unknown',
-    runtime,
-    tray: sessionTray,
-    cache,
-  });
-  assert.equal(miss, '', '普通工作区 / 未分组的会话不该看到这个动作');
-
-  const hit = render(internals.PromoteSessionMenuItem, {
-    sessionId: 's-live-2',
-    runtime,
-    tray: sessionTray,
-    cache,
-  });
-  assert.ok(hit.includes('data-tt-promote-session="b"'), hit);
-  assert.ok(hit.includes('role="menuitem"'), '菜单项要是 role=menuitem 的按钮（官方键盘走查读 DOM）');
-  assert.ok(hit.includes('转正…'), hit);
-  assert.ok(hit.includes('data-tt-icon="heart"'), '入口用自绘爱心');
-
-  // 快照还没到位（面板刚挂载、第一次轮询未回）也只能渲染 null，不能抛
-  const empty = render(internals.PromoteSessionMenuItem, {
-    sessionId: 's-live-2',
-    runtime,
-    tray: sessionTray,
-    cache: internals.createStateCache(),
-  });
-  assert.equal(empty, '');
-});
-
-check('会话行悬停按钮：同样只对任务会话出现', () => {
-  const cache = internals.createStateCache();
-  cache.set(stateWith(promoteTasks));
-  assert.equal(
-    render(internals.PromoteSessionRowAction, {
-      sessionId: 's-unknown',
-      runtime,
-      tray: sessionTray,
-      cache,
-    }),
-    '',
-  );
-  const hit = render(internals.PromoteSessionRowAction, {
-    sessionId: 's-old',
-    runtime,
-    tray: sessionTray,
-    cache,
-  });
-  assert.ok(hit.includes('data-tt-promote-session-row="a"'), hit);
-  assert.ok(hit.includes('aria-label="转正…"'), hit);
-});
-
-check('会话行入口点一下：打开 promote 面板并预选这条会话所属的任务', () => {
+check('转正入口点一下：打开 promote 面板并预选那个任务（主入口 = 工作区右键）', () => {
   const localTray = internals.createTray();
   internals.openPromoteForTask({ tray: localTray }, 'b', null);
   assert.equal(localTray.get().panel, 'promote');
@@ -1486,27 +1446,83 @@ check('会话行入口点一下：打开 promote 面板并预选这条会话所�
   }
 });
 
-check('两个官方会话行槽位按包命名空间注册，位置不与官方条目撞车', () => {
-  const menu = registrations.find(
-    (item) => item.options.name === 'sidebar.workspaces.session.menu.item',
-  );
-  assert.ok(menu !== undefined, '未注册 sidebar.workspaces.session.menu.item');
-  assert.equal(
-    menu.options.id,
-    'dsh-temptask-promote',
-    'id 必须带包命名空间：复用官方 id 会遮蔽官方那一条（pin 100 / rename 200 / fork 300 / archive 400）',
-  );
+check('工作区右键菜单：resolve 按 workspaceId 反查任务，本插件的任务才出「转正…」', () => {
+  const contributions = [];
+  const menus = { register: (contribution) => (contributions.push(contribution), () => {}) };
+  const host = createClientStub({ withContextMenus: menus });
+  plugin.apply(host.ctx);
+  assert.equal(contributions.length, 1, 'contextMenus 服务可用时应当注册一条 workspace 贡献');
+  const contribution = contributions[0];
+  assert.equal(contribution.target, 'workspace');
+  assert.equal(contribution.order, 250, 'order 250：rename(100) 之后、delete(300) 之前，危险动作垫底');
+
+  // 有菜单服务的宿主上，菜单图标的字形槽（keyed）同时注册：
+  const icon = host.registrations.find((item) => item.options.name === 'contextMenu.icon');
+  assert.ok(icon !== undefined, '提供 contextMenus 的宿主上必须注册 contextMenu.icon');
   assert.ok(
-    menu.options.order > 400,
-    `菜单项要排在官方 archive(400) 之后，形成插件动作那一组（当前 ${menu.options.order}）`,
+    String(icon.options.key).startsWith('dsh-temptask.'),
+    'key 必须带包命名空间（keyed 槽位按 key 投影，撞官方 key 会互相遮蔽）',
   );
 
-  const rowButton = registrations.find(
-    (item) => item.options.name === 'sidebar.workspaces.session.row.action',
+  // resolve 的反查账本来自共享快照。这里拿不到 apply 闭包里那一个，
+  // 但判定路径的两条边界可以直接验：快照为空、workspaceId 不是本插件的任务。
+  const items = contribution.resolve({ workspaceId: '9afbcb31-569c-4f6f-b3f7-2c8134304a68' });
+  assert.deepEqual(items, [], '快照为空（桩宿主没有灌 /state）时必须安静地不出现，不能抛');
+
+  const foreign = contribution.resolve({ workspaceId: 'some-other-workspace' });
+  assert.deepEqual(foreign, [], '不是本插件任务的节点：不出菜单项');
+
+  const emptyValue = contribution.resolve(undefined);
+  assert.deepEqual(emptyValue, [], '拿不到 target value（旧宿主形状）也不能抛');
+});
+
+check('回归：contextMenus 晚于 apply 就绪时也要注册（0.7.3 首版右键没有转正的根因）', () => {
+  // Cordis 的 ctx.get(name, strict=true) 只返回「提供者 fiber 已 active」的值。
+  // contextMenus 由另一个客户端包提供，本插件 apply 时它常常还没激活——首版用
+  // ctx.get 判断能不能注册，拿到 undefined 就静默跳过了整块，用户右键看不到「转正…」。
+  // 修法是 ctx.inject(['contextMenus'], cb)，服务出现的那一刻才回调。
+  const contributions = [];
+  const menus = { register: (contribution) => (contributions.push(contribution), () => {}) };
+  const late = createClientStub();
+  // 造一个「apply 时还没有、之后才有」的宿主：get 恒返回 undefined，inject 手动触发。
+  let pending;
+  late.ctx.inject = (names, callback) => {
+    pending = { names, callback };
+    return () => {};
+  };
+  late.ctx.get = ((originalGet) =>
+    function (name) {
+      if (name === 'contextMenus') return undefined; // 还没就绪
+      return originalGet.call(this, name);
+    })(late.ctx.get);
+
+  plugin.apply(late.ctx);
+  assert.equal(contributions.length, 0, '服务未就绪时不该有注册（也不该抛）');
+  assert.ok(pending !== undefined, '必须用 inject 挂上等待，而不是 get 一次就放弃');
+  assert.deepEqual(pending.names, ['contextMenus']);
+
+  // 服务就绪 → 宿主回调；这时才真正注册。
+  const readyCtx = {
+    ...late.ctx,
+    get: ((originalGet) =>
+      function (name) {
+        if (name === 'contextMenus') return menus;
+        return originalGet.call(this, name);
+      })(late.ctx.get),
+  };
+  pending.callback(readyCtx);
+  assert.equal(contributions.length, 1, '服务就绪后必须补上注册');
+  assert.equal(contributions[0].target, 'workspace');
+});
+
+check('宿主没有 contextMenus 服务时不注册图标槽、也不报错', () => {
+  const bare = createClientStub();
+  plugin.apply(bare.ctx);
+  assert.equal(
+    bare.registrations.some((item) => item.options.name === 'contextMenu.icon'),
+    false,
+    '没有 contextMenus 服务：图标槽不该注册（没有菜单可挂图）',
   );
-  assert.ok(rowButton !== undefined, '未注册 sidebar.workspaces.session.row.action');
-  assert.equal(rowButton.options.id, 'dsh-temptask-promote');
-  assert.equal(typeof rowButton.options.label, 'function', 'label 用 thunk，切语言后跟着变');
 });
 
 await checkAsync(
@@ -1627,7 +1643,7 @@ await checkAsync(
   },
 );
 
-check('浮层：面板切到 promote 时渲染**居中模态**（爱心按钮点开的就是它）', () => {
+check('浮层：面板切到 promote 时渲染**居中模态**（右键菜单 / 菜单项点开的就是它）', () => {
   const localTray = internals.createTray();
   const layer = overlayOf('dsh-temptask-tray').component;
   // 锚点参数仍然传进来（会话行入口会带），但转正现在是居中模态，应当**忽略**它。

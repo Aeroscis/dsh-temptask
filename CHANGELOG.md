@@ -4,7 +4,34 @@
 
 发布渠道：npm [`@aeroscis/dsh-temptask`](https://www.npmjs.com/package/@aeroscis/dsh-temptask) · 源码 <https://github.com/Aeroscis/dsh-temptask>
 
-## [未发布]
+## [0.7.3] — 2026-11-30
+
+### 变更：转正入口收束到工作区节点右键，撤掉全部会话级入口
+
+- **为什么改**：转正的对象是「临时任务」——一个临时**工作区**。DSH 的模型里工作区是一等公民、
+  会话只是挂在它下面的条目，所以这个动作只能挂在工作区节点上。历史两版都错了层级：
+  0.7.0 挂会话行尾悬停爱心（`sidebar.workspaces.session.row.action`），0.7.3 前一版又挂到会话
+  "…" 菜单（`sidebar.workspaces.session.menu.item`）。两者都会在「未分组」的孤儿会话上冒出来
+  （任务节点删了、账本还认得它），把一个工作区级动作错误地画到会话上——2026-11-30 用户
+  在归档未分组会话时被突然出现的桃心吓到，就是这个。
+- **唯一入口：工作区节点右键「转正…」**（`ctx.contextMenus.register`，target: `workspace`，
+  order 250 = 官方重命名 100 与删除 300 之间）。`resolve` 每次右键执行，按 `workspaceId`
+  反查任务记录，不是本插件登记的节点就返回空数组。菜单图标的字形从 `contextMenu.icon` 槽
+  （keyed）按 key 投影，注册一枚自绘爱心。宿主没有 `contextMenus` 服务时该入口不存在，
+  什么都没注册也不报错——转正走侧边栏 ♥ 与 `/temptask promote`。
+  **注意：注册必须走 `ctx.inject(['contextMenus'], cb)`，不能用 `ctx.get`。** Cordis 的
+  `get(name, strict=true)` 只返回「提供该服务的 fiber 当前已 active」的值，而 `contextMenus`
+  由另一个客户端包提供，本插件 `apply` 时它常常还没激活——拿到 `undefined` 就把整块注册
+  静默跳过了（未发布的开发版首版正是如此，界面上右键看不到「转正…」且日志无任何提示）。
+- **撤掉**：会话行尾悬停爱心、会话 "…" 菜单里的「转正此任务」，以及只为它们存在的
+  `PromoteSessionMenuItem` / `findTaskBySession` / `useStateCache` / `NO_MENU_STATE`。
+  `/state` 共享快照留着——右键菜单的 `resolve` 要同步反查任务表。
+- **`dsh-surfaces.json` 同步**：新增 `clientServices.contextMenus`（`register`）与插槽
+  `contextMenu.icon`，移除 `sidebar.workspaces.session.menu.item` 与
+  `sidebar.workspaces.session.row.action`；providerPackages 增补 `dsh-client-ui-context-menu`。
+  `npm run compat` 重新比对后以 `--write-baseline` 推进参照（宿主 0.2.2-rc.5）。
+- **顺带修了 compat 报告的一个输出错误**：新增接口的差异行此前打印「新增 无」
+  （`diffSurface` 里引用了早先漏改的变量），现在如实给出形状，并补了回归测试。
 
 ### 新增：插件行图标与展示元数据
 
@@ -16,6 +43,9 @@
 - **`scripts/check-pack.mjs` 增加一条元数据检查**：核对 `exports` 的两条导出、两份 locale 的
   `meta.title` 与非空 `meta.description`、`icon.svg` 的体积与内容（≤256 KiB、合法 SVG、
   不含文字/外链图片/样式/脚本）。run-deck 早就有这条检查，temptask 没有——所以缺了这么久没人发现。
+- **插件列表标题带上包名**：`meta.title` 中文改为「临时任务 (dsh-temptask)」，英文保持
+  「Temporary tasks」。插件管理器那一行只显示这个标题，只写「临时任务」时对不上装的是哪个包；
+  这个写法与已装的 dsh-dream-skin、另外两个插件一致。界面内文案另走一套 locale 字典，不受影响。
 
 ### 新增：插件市场详情页截图
 

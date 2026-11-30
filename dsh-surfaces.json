@@ -129,7 +129,7 @@
           "inject",
           "register"
         ],
-        "why": "src/client.tsx 注册 7 个插槽"
+        "why": "src/client.tsx 注册 7 个插槽（转正只有工作区右键一个入口，不占会话行）"
       },
       {
         "name": "locale",
@@ -146,6 +146,13 @@
           "openSession"
         ],
         "why": "0.2.x 打开会话的正规入口；插件优先走它，旧宿主才回退到 sessions.open"
+      },
+      {
+        "name": "contextMenus",
+        "members": [
+          "register"
+        ],
+        "why": "0.7.3 起工作区节点右键菜单的「转正…」（target: workspace，order 250）。可选服务：宿主没有它时该入口不存在，转正退回会话行菜单"
       }
     ],
     "slots": [
@@ -153,8 +160,7 @@
       "sidebar.session.action",
       "main",
       "shell.overlay",
-      "sidebar.workspaces.session.menu.item",
-      "sidebar.workspaces.session.row.action",
+      "contextMenu.icon",
       "settings.section",
       "settings.section.icon"
     ],
@@ -168,7 +174,8 @@
       "dsh-session",
       "dsh-client-ui-renderer",
       "dsh-client-locale",
-      "dsh-client-ui-workspace"
+      "dsh-client-ui-workspace",
+      "dsh-client-ui-context-menu"
     ]
   }
 }

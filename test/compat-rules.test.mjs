@@ -324,6 +324,18 @@ check('新增一个包 → 差异行标为新增', () => {
   assert.match(changes[0], /新增/)
 })
 
+check('新增一个服务/插槽 → 差异行给出它的形状（不是"新增 无"）', () => {
+  // 回归：2026-11-30 的输出打过「clientServices.contextMenus: 新增 无」——
+  // describe() 读错了变量，把 undefined 描述成"无"。新增条目的形状必须如实打印。
+  const after = structuredClone(BEFORE)
+  after.clientServices.contextMenus = { provided: true, provider: 'dsh-client-ui-context-menu', missingMembers: [] }
+  after.slots['contextMenu.icon'] = { declared: true, kind: 'keyed', scope: 'root' }
+  const { changes } = diffSurface(BEFORE, after)
+  assert.equal(changes.length, 2)
+  assert.match(changes[0], /新增.*dsh-client-ui-context-menu/)
+  assert.match(changes[1], /新增.*kind=keyed scope=root/)
+})
+
 check('只有包版本号变了 → 不算接口差异，单独记在 versionOnly', () => {
   const after = structuredClone(BEFORE)
   after.packages['@deepseek-ai/dsh-workspace'].version = '0.2.2-rc.3'

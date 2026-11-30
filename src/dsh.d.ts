@@ -344,6 +344,39 @@ interface DshSlotsService {
   inject(key: string, callback: () => (() => void) | void): () => void;
 }
 
+/**
+ * 客户端 `ctx.contextMenus` —— 右键菜单贡献（dsh-client-ui-context-menu 提供）。
+ *
+ * 官方工作区菜单就是用它注册的（target: `workspace`，rename order 100 / delete order 300），
+ * 第三方插件贡献同一 target 的条目会与官方条目按 order 合并进同一个菜单。
+ * `resolve` 每次打开菜单时调用，返回空数组 = 本条不出现（官方用它做能力门控）。
+ * 菜单图标走 `contextMenu.icon` 槽（keyed）：条目给 `icon: { key }`，槽里按 key 出对应字形；
+ * 不给 icon 也能用，只是菜单行上没有图。
+ */
+interface DshContextMenuTarget {
+  /** 菜单打开在什么对象上；本插件只消费 `workspace`。 */
+  readonly kind: string;
+  readonly value: { readonly workspaceId?: string; readonly displayTitle?: string };
+}
+interface DshContextMenuContribution {
+  readonly target: 'workspace' | string;
+  readonly order: number;
+  resolve(
+    value: { workspaceId?: string; displayTitle?: string },
+    signal?: unknown,
+  ): Array<{
+    id: string;
+    label: string;
+    icon?: { key: string };
+    danger?: boolean;
+    separatorBefore?: boolean;
+    run: () => void;
+  }>;
+}
+interface DshContextMenusService {
+  register(contribution: DshContextMenuContribution): () => void;
+}
+
 interface DshLocaleSnapshot {
   id: string;
 }
