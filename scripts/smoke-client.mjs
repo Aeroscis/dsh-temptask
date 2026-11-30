@@ -127,6 +127,7 @@ function createClientStub({
   withLocale = true,
   withConfigForms = true,
   withUiWorkspace = true,
+  withContextMenus = undefined,
   configFormAccepts = true,
 } = {}) {
   const registrations = [];
@@ -174,6 +175,20 @@ function createClientStub({
   };
   const ctx = {
     logger: { info: () => {}, warn: () => {} },
+    /**
+     * 桩 `inject`：真实宿主会在服务就绪后回调。
+     *
+     * 这里默认**按 get 能不能拿到**决定是否立即回调——这正是不含 contextMenus 的宿主上的
+     * 行为（回调永不触发）。需要模拟「服务晚到」的用例会自己换掉它。
+     */
+    inject(names, callback) {
+      const ready = names.every((name) => ctx.get(name) !== undefined);
+      if (ready) {
+        const disposer = callback(ctx);
+        return typeof disposer === 'function' ? disposer : () => {};
+      }
+      return () => {};
+    },
     get(name) {
       if (name === 'slots') return slots;
       if (name === 'locale') return withLocale ? locale : undefined;
@@ -196,6 +211,7 @@ function createClientStub({
           },
         };
       }
+      if (name === 'contextMenus' && withContextMenus) return withContextMenus;
       return undefined;
     },
     effect(fn) {
@@ -1431,17 +1447,9 @@ check('转正入口点一下：打开 promote 面板并预选那个任务（主�
 });
 
 check('工作区右键菜单：resolve 按 workspaceId 反查任务，本插件的任务才出「转正…」', () => {
-  // 桩宿主没有 contextMenus 服务，单独造一个收登记的：
   const contributions = [];
-  const host = createClientStub();
-  host.ctx.get = (function (originalGet) {
-    return function (name) {
-      if (name === 'contextMenus') {
-        return { register: (contribution) => (contributions.push(contribution), () => {}) };
-      }
-      return originalGet.call(this, name);
-    };
-  })(host.ctx.get);
+  const menus = { register: (contribution) => (contributions.push(contribution), () => {}) };
+  const host = createClientStub({ withContextMenus: menus });
   plugin.apply(host.ctx);
   assert.equal(contributions.length, 1, 'contextMenus 服务可用时应当注册一条 workspace 贡献');
   const contribution = contributions[0];
@@ -1468,9 +1476,46 @@ check('工作区右键菜单：resolve 按 workspaceId 反查任务，本插件�
   assert.deepEqual(emptyValue, [], '拿不到 target value（旧宿主形状）也不能抛');
 });
 
+check('回归：contextMenus 晚于 apply 就绪时也要注册（0.7.3 首版右键没有转正的根因）', () => {
+  // Cordis 的 ctx.get(name, strict=true) 只返回「提供者 fiber 已 active」的值。
+  // contextMenus 由另一个客户端包提供，本插件 apply 时它常常还没激活——首版用
+  // ctx.get 判断能不能注册，拿到 undefined 就静默跳过了整块，用户右键看不到「转正…」。
+  // 修法是 ctx.inject(['contextMenus'], cb)，服务出现的那一刻才回调。
+  const contributions = [];
+  const menus = { register: (contribution) => (contributions.push(contribution), () => {}) };
+  const late = createClientStub();
+  // 造一个「apply 时还没有、之后才有」的宿主：get 恒返回 undefined，inject 手动触发。
+  let pending;
+  late.ctx.inject = (names, callback) => {
+    pending = { names, callback };
+    return () => {};
+  };
+  late.ctx.get = ((originalGet) =>
+    function (name) {
+      if (name === 'contextMenus') return undefined; // 还没就绪
+      return originalGet.call(this, name);
+    })(late.ctx.get);
+
+  plugin.apply(late.ctx);
+  assert.equal(contributions.length, 0, '服务未就绪时不该有注册（也不该抛）');
+  assert.ok(pending !== undefined, '必须用 inject 挂上等待，而不是 get 一次就放弃');
+  assert.deepEqual(pending.names, ['contextMenus']);
+
+  // 服务就绪 → 宿主回调；这时才真正注册。
+  const readyCtx = {
+    ...late.ctx,
+    get: ((originalGet) =>
+      function (name) {
+        if (name === 'contextMenus') return menus;
+        return originalGet.call(this, name);
+      })(late.ctx.get),
+  };
+  pending.callback(readyCtx);
+  assert.equal(contributions.length, 1, '服务就绪后必须补上注册');
+  assert.equal(contributions[0].target, 'workspace');
+});
+
 check('宿主没有 contextMenus 服务时不注册图标槽、也不报错', () => {
-  // 默认桩（本文件顶部的 registrations）就没有 contextMenus —— apply 已经跑过，
-  // 这里只补一条明确断言：图标槽只在有菜单服务的宿主上出现才有意义。
   const bare = createClientStub();
   plugin.apply(bare.ctx);
   assert.equal(

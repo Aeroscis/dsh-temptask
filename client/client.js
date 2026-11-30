@@ -2149,27 +2149,24 @@ window.__ModuleLoader__.load({
             slots.inject('shell.overlay', () => slots.register({ name: 'shell.overlay', id: `${NS}-pending-open`, order: 210, label: 'ds-temptask pending open' }, 
             // 这条常驻轮询同时把 /state 灌进共享快照（工作区右键菜单靠它反查节点是不是临时任务）
             () => React.createElement(PendingOpenWatcher, { runtime, cache: stateCache })));
-            /**
-             * 「转正」的**主入口：工作区节点右键菜单**（0.7.3 起）。
+            /*
+             * 「转正」的入口：工作区节点右键菜单。
              *
-             * 官方工作区菜单（`ctx.contextMenus`，target: `workspace`）是公开的贡献点：
-             * 官方自己的 rename（order 100）/ delete（order 300）就用它注册，第三方条目按 order
-             * 与官方条目合并进同一个菜单。转正放在 order 250——rename 之后、delete 之前，
-             * 危险动作永远垫底。resolve 每次右键都会执行：按 workspaceId 反查任务，
-             * 不是本插件的任务节点就返回空数组（官方用同一机制做能力门控）。
+             * **必须用 `ctx.inject` 等 `contextMenus` 就绪**，不能用 `ctx.get('contextMenus')`：
+             * Cordis 的 `get(name, strict=true)` 只返回「提供该服务的 fiber 已 active」的值，而这个服务
+             * 由另一个客户端包提供，本插件 apply 时它常常还没激活。0.7.3 首版就是这么写的，
+             * 结果 `get` 拿到 undefined、整块注册被静默跳过——用户右键任务节点看不到「转正…」。
              *
-             * 图标：给 `icon: { key: 'dsh-temptask.workspace-promote' }`，字形从 `contextMenu.icon`
-             * 槽（keyed）按 key 投影——同槽注册一枚自绘爱心（0.1.5/0.1.7 的图标包导出名事故之后
-             * 本插件一律自绘）。图标注册不挑剔宿主：槽位缺失时只是菜单行上没有图，动作本身照常。
-             *
-             * 服务是可选的：没有 `ctx.contextMenus` 的宿主上整个入口不存在，转正退回
-             * 会话行 "…" 菜单与侧边栏行的爱心按钮。
+             * 服务缺失的宿主上 inject 的回调永不触发，什么都不注册、也不报错，转正自然退回
+             * 侧边栏那一行的 ♥ 与 `/temptask promote` 命令。
              */
-            const contextMenus = ctx.get('contextMenus');
-            if (contextMenus !== undefined && typeof contextMenus.register === 'function') {
-                ctx.effect(() => {
+            const registerWorkspaceMenu = (host) => {
+                const menus = host.get('contextMenus');
+                if (menus === undefined || typeof menus.register !== 'function')
+                    return;
+                host.effect(() => {
                     const disposeIcon = slots.register({ name: 'contextMenu.icon', key: `${NS}.workspace-promote` }, () => React.createElement(ICONS.heart, { size: 16 }));
-                    const disposeItem = contextMenus.register({
+                    const disposeItem = menus.register({
                         target: 'workspace',
                         order: 250,
                         resolve: (value) => {
@@ -2196,6 +2193,13 @@ window.__ModuleLoader__.load({
                         disposeIcon();
                     };
                 }, 'dsh-temptask: workspace promote menu');
+            };
+            if (typeof ctx.inject === 'function') {
+                ctx.inject(['contextMenus'], (host) => registerWorkspaceMenu(host));
+            }
+            else {
+                // 老宿主没有 `inject`：退回一次性尝试（能拿到就注册，拿不到就是没有这个服务）。
+                registerWorkspaceMenu(ctx);
             }
             /**
              * **不再注册任何会话行槽位**（0.7.3 起）。

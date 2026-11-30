@@ -91,6 +91,16 @@ const TRAY_AUTO_CLOSE_MS = 450;
 interface ClientContext {
   readonly logger?: DshLogger;
   get<T = unknown>(name: string): T | undefined;
+  /**
+   * 硬依赖注入：依赖服务**就绪后**才执行回调，随该 fiber 卸载自动回收。
+   *
+   * 为什么弹窗菜单必须走它、不能用 `ctx.get('contextMenus')`：Cordis 的 `get(name, strict)`
+   * 默认 `strict = true`，只返回「提供该服务的 fiber 当前是 active」的值。`contextMenus`
+   * 由 `@deepseek-ai/dsh-client-ui-context-menu` 提供，本插件 apply 执行时它可能还没激活，
+   * 于是 `get` 拿到 `undefined`——按可选服务处理就会**静默**跳过整块注册（这正是 0.7.3
+   * 首版「右键没有转正」的原因）。`inject` 会在服务出现的那一刻回调，语义才是对的。
+   */
+  inject?(names: string[], callback: (ctx: ClientContext) => void | (() => void)): unknown;
   effect(callback: () => void | (() => void), label?: string): unknown;
 }
 
@@ -3131,30 +3141,26 @@ const plugin: TemptaskClientPlugin = {
       ),
     );
 
-    /**
-     * 「转正」的**主入口：工作区节点右键菜单**（0.7.3 起）。
+    /*
+     * 「转正」的入口：工作区节点右键菜单。
      *
-     * 官方工作区菜单（`ctx.contextMenus`，target: `workspace`）是公开的贡献点：
-     * 官方自己的 rename（order 100）/ delete（order 300）就用它注册，第三方条目按 order
-     * 与官方条目合并进同一个菜单。转正放在 order 250——rename 之后、delete 之前，
-     * 危险动作永远垫底。resolve 每次右键都会执行：按 workspaceId 反查任务，
-     * 不是本插件的任务节点就返回空数组（官方用同一机制做能力门控）。
+     * **必须用 `ctx.inject` 等 `contextMenus` 就绪**，不能用 `ctx.get('contextMenus')`：
+     * Cordis 的 `get(name, strict=true)` 只返回「提供该服务的 fiber 已 active」的值，而这个服务
+     * 由另一个客户端包提供，本插件 apply 时它常常还没激活。0.7.3 首版就是这么写的，
+     * 结果 `get` 拿到 undefined、整块注册被静默跳过——用户右键任务节点看不到「转正…」。
      *
-     * 图标：给 `icon: { key: 'dsh-temptask.workspace-promote' }`，字形从 `contextMenu.icon`
-     * 槽（keyed）按 key 投影——同槽注册一枚自绘爱心（0.1.5/0.1.7 的图标包导出名事故之后
-     * 本插件一律自绘）。图标注册不挑剔宿主：槽位缺失时只是菜单行上没有图，动作本身照常。
-     *
-     * 服务是可选的：没有 `ctx.contextMenus` 的宿主上整个入口不存在，转正退回
-     * 会话行 "…" 菜单与侧边栏行的爱心按钮。
+     * 服务缺失的宿主上 inject 的回调永不触发，什么都不注册、也不报错，转正自然退回
+     * 侧边栏那一行的 ♥ 与 `/temptask promote` 命令。
      */
-    const contextMenus = ctx.get<DshContextMenusService>('contextMenus');
-    if (contextMenus !== undefined && typeof contextMenus.register === 'function') {
-      ctx.effect(() => {
+    const registerWorkspaceMenu = (host: ClientContext): void => {
+      const menus = host.get<DshContextMenusService>('contextMenus');
+      if (menus === undefined || typeof menus.register !== 'function') return;
+      host.effect(() => {
         const disposeIcon = slots.register(
           { name: 'contextMenu.icon', key: `${NS}.workspace-promote` },
           () => React.createElement(ICONS.heart, { size: 16 }),
         );
-        const disposeItem = contextMenus.register({
+        const disposeItem = menus.register({
           target: 'workspace',
           order: 250,
           resolve: (value) => {
@@ -3179,6 +3185,13 @@ const plugin: TemptaskClientPlugin = {
           disposeIcon();
         };
       }, 'dsh-temptask: workspace promote menu');
+    };
+
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['contextMenus'], (host) => registerWorkspaceMenu(host));
+    } else {
+      // 老宿主没有 `inject`：退回一次性尝试（能拿到就注册，拿不到就是没有这个服务）。
+      registerWorkspaceMenu(ctx);
     }
 
     /**
