@@ -19,6 +19,10 @@
   反查任务记录，不是本插件登记的节点就返回空数组。菜单图标的字形从 `contextMenu.icon` 槽
   （keyed）按 key 投影，注册一枚自绘爱心。宿主没有 `contextMenus` 服务时该入口不存在，
   什么都没注册也不报错——转正走侧边栏 ♥ 与 `/temptask promote`。
+  **注意：注册必须走 `ctx.inject(['contextMenus'], cb)`，不能用 `ctx.get`。** Cordis 的
+  `get(name, strict=true)` 只返回「提供该服务的 fiber 当前已 active」的值，而 `contextMenus`
+  由另一个客户端包提供，本插件 `apply` 时它常常还没激活——拿到 `undefined` 就把整块注册
+  静默跳过了（未发布的开发版首版正是如此，界面上右键看不到「转正…」且日志无任何提示）。
 - **撤掉**：会话行尾悬停爱心、会话 "…" 菜单里的「转正此任务」，以及只为它们存在的
   `PromoteSessionMenuItem` / `findTaskBySession` / `useStateCache` / `NO_MENU_STATE`。
   `/state` 共享快照留着——右键菜单的 `resolve` 要同步反查任务表。
