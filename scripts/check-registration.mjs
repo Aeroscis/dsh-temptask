@@ -329,10 +329,12 @@ if (slotCore === undefined || declarations === undefined) {
   check(`宿主声明表接受本插件注册的全部槽位（${registered.length} 项）`, () => {
     assert.equal(applyError, undefined, `apply 抛错：${applyError?.message}`);
     assert.deepEqual(failures, [], `宿主没声明这些槽位：\n  ${failures.join('\n  ')}`);
-    // 两个槽位按宿主构建可能缺席，其余每一项在每个受支持的宿主上都必须注册成功：
+    // 槽位按宿主构建可能缺席，其余每一项在每个受支持的宿主上都必须注册成功：
     //   - settings.section.icon：0.2.2 才声明；
     //   - sidebar.session.action：侧栏顶部那一行（**按声明判定，不按版本号**——同为
     //     0.2.2-rc.1 的两个桌面构建，一个有这个槽位、一个没有，实测）。
+    //   - contextMenu.icon：0.7.3 起随工作区右键「转正…」注册；但**只在宿主提供
+    //     contextMenus 服务时才注册**（本检查的宿主桩没有该服务，所以不出现）。
     // 入口那一行本身**二选一**：有顶部槽位就只挂顶部，没有才退回面板列表。
     const hasTopRow = declarations.has('sidebar.session.action');
     const expected = [
@@ -340,8 +342,6 @@ if (slotCore === undefined || declarations === undefined) {
       'main',
       'shell.overlay',
       'shell.overlay',
-      'sidebar.workspaces.session.menu.item',
-      'sidebar.workspaces.session.row.action',
       'settings.section',
       ...(declarations.has('settings.section.icon') ? ['settings.section.icon'] : []),
     ];

@@ -29,10 +29,12 @@ window.__ModuleLoader__.load({
      *         只有离开视口才能和它行为一致）；
      *       · 没有这个槽位时退回 `sidebar.panellist`（面板列表里第一行）。
      *     **点击标签不会有任何页面**。
-     *   - 「转正」还有两个入口挂在**官方会话行**上（`sidebar.workspaces.session.menu.item` 的
-     *     "…" 菜单行 + `sidebar.workspaces.session.row.action` 的行尾悬停按钮）：只有这条会话
-     *     属于某个临时任务（`TaskView.sessionIds` 里有它）时才出现，点了就打开同一个托盘面板
-     *     并预选那个任务。会话归属靠 `/state` 的**共享快照**反查，不额外起轮询。
+     *   - 「转正」的入口**只有一处**：**工作区节点右键菜单**（`ctx.contextMenus.register`，
+     *     target: `workspace`，order 250 夹在官方 rename 100 与 delete 300 之间）。
+     *     转正的对象是临时**工作区**——DSH 里工作区是一等公民、会话只是挂在它下面的条目，
+     *     所以这个动作只挂在工作区节点上。0.7.3 起撤掉了会话行上的两个入口（行尾悬停爱心与
+     *     "…" 菜单项）：它们会在「未分组」的孤儿会话上冒出来，把工作区级的动作错画到会话上。
+     *     宿主没有 contextMenus 服务时，转正走侧边栏那一行的 ♥ 与 `/temptask promote` 命令。
      *   - 任务列表不归本插件渲染：每个任务就是一个临时工作区，官方的
      *     WorkspaceBrowser 负责「任务节点 → 它的会话」那棵树（展开/归档/重命名/搜索/拖拽全原生）。
      *   - ? 说明是锚在该行下方的小气泡；垃圾桶按钮是居中确认框；两者都渲染在 `shell.overlay` 浮层里
@@ -63,7 +65,7 @@ window.__ModuleLoader__.load({
     /**
      * 客户端半边的版本 —— **构建期注入，不要手写**。
      *
-     * `0.7.2` 是 `scripts/build-client.mjs` 的替换点：包装 ModuleLoader
+     * `0.7.3` 是 `scripts/build-client.mjs` 的替换点：包装 ModuleLoader
      * 包时换成当时的 `package.json` 的 `version`，找不到占位符就直接构建失败。浏览器里
      * 读不到 `package.json`，所以这一半只能在构建期定版。
      *
@@ -74,7 +76,7 @@ window.__ModuleLoader__.load({
      * 历史：0.4.0 忘了改这里的字面量，发布出去的包里 host 报 `0.4.0`、界面报 `0.3.3`，
      * 设置卡片与 `?` 气泡一直挂着"两半版本不一致"的告警。改成注入后不可能再漂移。
      */
-    const CLIENT_VERSION = '0.7.2';
+    const CLIENT_VERSION = '0.7.3';
     /**
      * `?` 气泡的"鼠标离开后自动收起"延迟（毫秒）。
      * 取值依据：450ms 是「不误收」与「不显得拖沓」之间的取值（600ms 偏慢）。
@@ -143,7 +145,7 @@ window.__ModuleLoader__.load({
         capabilityMissing: '宿主能力缺失',
         capabilitySession: '当前宿主未提供 sessionController/agents，无法新建会话。',
         capabilityWorkspace: '当前宿主未提供 workspaceRegistry，无法把任务做成侧边栏节点。',
-        // 「转正」（临时任务 → 正式工作区）：入口三处（侧边栏爱心 / 会话行菜单 / 会话行悬停按钮），
+        // 「转正」（临时任务 → 正式工作区）：入口两处（工作区节点右键 / 会话行 "…" 菜单），
         // 面板一套文案。带历史是默认且推荐，所以 carry 的文案要如实说清"复刻一轮对话 + 旧会话归档"。
         promote: '转正…',
         promoteTitle: '转正为正式工作区',
@@ -190,6 +192,9 @@ window.__ModuleLoader__.load({
         promoteNeedName: '请填写新目录名',
         promoteNeedParent: '请填写目标父目录',
         promoteLiveHint: '该任务正在运行：转正会先中止它当轮的对话。',
+        // 工作区节点右键菜单里的「转正…」（官方 contextMenus，target: workspace）。
+        // 图标走官方 contextMenu.icon 槽（keyed，key 自带命名空间）；没有该菜单服务的宿主上整个入口不存在。
+        promoteWorkspaceHint: '在任务节点上右键 → 转正',
     };
     const EN = {
         nav: 'Temporary tasks',
@@ -298,6 +303,7 @@ window.__ModuleLoader__.load({
         promoteNeedName: 'Enter a directory name',
         promoteNeedParent: 'Enter a destination parent folder',
         promoteLiveHint: 'This task is running: promotion cancels its current turn first.',
+        promoteWorkspaceHint: 'Right-click a task node → Promote',
     };
     /* ─────────────────────────── 样式 ─────────────────────────── */
     const CSS = [
@@ -1350,31 +1356,6 @@ window.__ModuleLoader__.load({
             typeof value.subscribe === 'function');
     }
     /**
-     * 订阅共享快照。
-     *
-     * `getSnapshot` 在两次 set 之间返回**同一个对象**（缓存自己持有它），这正是 useSyncExternalStore
-     * 要求的不变量；第三个参数是 SSR（离线渲染自测）用的，必须给，否则服务端渲染会抛。
-     */
-    function useStateCache(cache) {
-        return React.useSyncExternalStore(cache.subscribe, cache.get, cache.get);
-    }
-    /**
-     * 这条会话属于哪个临时任务。
-     *
-     * 判据是 `TaskView.sessionIds`（host 把工作区里全部会话 ∪ 记录里最后一条都发过来了），
-     * 而不是"最后一条会话"——任务名下的旧会话同样该被认出来。
-     *
-     * `Array.isArray` 那一层不是多余的：host 半边只在 DSH 启动时加载，而界面刷新一次就换了新代码，
-     * 于是"客户端已是新版、host 还是旧版"（本插件自己就在气泡里警告这件事）时 `sessionIds` 会缺席。
-     * 那种情况下这里必须只是"认不出来"，**绝不能抛**——这个函数跑在官方的会话行渲染里，
-     * 抛出去会把整个侧边栏拖下水。
-     */
-    function findTaskBySession(state, sessionId) {
-        if (state === null || sessionId.length === 0)
-            return undefined;
-        return state.tasks.find((task) => Array.isArray(task.sessionIds) && task.sessionIds.includes(sessionId));
-    }
-    /**
      * 默认选哪个任务。
      *
      * 顺序上把"**侧边栏还有节点**"排在前面：用户点爱心时，绝大多数是想把某个**还看得见的**
@@ -1558,7 +1539,7 @@ window.__ModuleLoader__.load({
         };
     }
     /**
-     * 会话行入口点击后的**唯一**动作：把托盘切到 promote 面板，并预选这条会话所属的任务。
+     * 会话行菜单入口点击后的**唯一**动作：把托盘切到 promote 面板，并预选这条会话所属的任务。
      *
      * 抽成纯函数是为了可离线自测（SSR 里点不动）：测试直接调用它就能验证
      * "点一下真的打开了面板、预选的是哪个任务"。
@@ -1868,47 +1849,6 @@ window.__ModuleLoader__.load({
                     React.createElement("span", { className: "__tt_itemLabel" }, runtime.t('promoteOpen')))),
             error !== null ? React.createElement(PromoteErrorNote, { error: error, label: runtime.t('promoteFailed') }) : null));
     }
-    /**
-     * 没有菜单可关时的空 hook。
-     *
-     * 为什么要给一个常量而不是"有就调、没有就不调"：hooks 必须每次渲染都按同一个顺序调用，
-     * 条件调用在宿主换了投影方式时会让 React 直接抛错。这个常量identity 稳定，永远安全。
-     */
-    const NO_MENU_STATE = () => [false, () => { }];
-    /**
-     * 会话行 "…" 菜单里的一行：只对"属于某个临时任务"的会话出现。
-     *
-     * 非任务会话（普通工作区的、未分组的）一律返回 null——这个动作在那里的语义是空的。
-     */
-    function PromoteSessionMenuItem(props) {
-        const { runtime, tray } = props;
-        const state = useStateCache(props.cache);
-        const [, setMenuOpen] = (props.useMenuOpenState ?? NO_MENU_STATE)();
-        const task = findTaskBySession(state, props.sessionId);
-        if (task === undefined)
-            return null;
-        return (React.createElement("button", { type: "button", role: "menuitem", className: "__tt_menuItem", "data-tt-promote-session": task.id, onClick: (event) => {
-                // 官方约定：动作先关菜单，再打开自己的浮层（否则菜单还挂在那儿，两层叠着）。
-                setMenuOpen(false);
-                openPromoteForTask({ tray }, task.id, event.currentTarget);
-            } },
-            React.createElement(ICONS.heart, { size: 16 }),
-            React.createElement("span", { className: "__tt_itemLabel" }, runtime.t('promote'))));
-    }
-    /**
-     * 会话行行尾的悬停按钮：同一个动作的第二个入口（"…" 菜单要两步，悬停按钮一步）。
-     *
-     * 不在这里 stopPropagation：官方文档明确说行尾按钮条自己会拦住点击
-     * （"Clicks inside the strip stay in the strip"），再拦一次可能打断条子自己的处理。
-     */
-    function PromoteSessionRowAction(props) {
-        const state = useStateCache(props.cache);
-        const task = findTaskBySession(state, props.sessionId);
-        if (task === undefined)
-            return null;
-        return (React.createElement("button", { type: "button", className: "__tt_tiny", title: props.runtime.t('promote'), "aria-label": props.runtime.t('promote'), "data-tt-promote-session-row": task.id, onClick: (event) => openPromoteForTask({ tray: props.tray }, task.id, event.currentTarget) },
-            React.createElement(ICONS.heart, { size: 16 })));
-    }
     /* ─────────────────────────── 常驻守护组件 ─────────────────────────── */
     /**
      * 常驻（注册在 shell.overlay，渲染 null）。
@@ -1918,7 +1858,7 @@ window.__ModuleLoader__.load({
      * 所以这里带重试（见 runtime.openSession）。
      *
      * 顺带一提：这条 2.5s 的轮询同时是 `/state` **共享快照**（StateCache）的唯一刷新源——
-     * 会话行槽位要反查"这条会话属于哪个任务"，就靠它，不再另起一条轮询。
+     * 工作区右键菜单要按 `workspaceId` 反查"这个节点是不是临时任务"，就靠它。
      */
     function PendingOpenWatcher(props) {
         const { runtime, cache } = props;
@@ -2093,8 +2033,8 @@ window.__ModuleLoader__.load({
             };
             const tray = createTray();
             /**
-             * `/state` 的共享快照：会话行槽位（官方 list slot）只拿得到 `sessionId`，要判断它属于哪个
-             * 临时任务就得有一份 `sessionIds` 账本。刷新源复用**既有的那条** 2.5s 轮询
+             * `/state` 的共享快照：工作区右键菜单的 `resolve` 只拿得到 `workspaceId`，要判断它是不是
+             * 本插件的临时任务，就得按 `workspaceId` 反查一份任务表。刷新源复用**既有的那条** 2.5s 轮询
              * （PendingOpenWatcher）以及浮层打开时的一次拉取，不新增轮询。
              */
             const stateCache = createStateCache();
@@ -2207,50 +2147,69 @@ window.__ModuleLoader__.load({
                 });
             }));
             slots.inject('shell.overlay', () => slots.register({ name: 'shell.overlay', id: `${NS}-pending-open`, order: 210, label: 'ds-temptask pending open' }, 
-            // 这条常驻轮询同时把 /state 灌进共享快照（会话行槽位靠它反查会话归属）
+            // 这条常驻轮询同时把 /state 灌进共享快照（工作区右键菜单靠它反查节点是不是临时任务）
             () => React.createElement(PendingOpenWatcher, { runtime, cache: stateCache })));
             /**
-             * 官方**会话行**上的两个槽位（都由 `ui-workspace` 声明，所以必须走 `slots.inject` 等它出现）：
-             *   - `sidebar.workspaces.session.menu.item`："…" 菜单里的一行（order 500 = 排在官方
-             *     pin 100 / rename 200 / fork 300 / archive 400 之后，形成"插件动作"那一组）；
-             *   - `sidebar.workspaces.session.row.action`：行尾悬停按钮（order 150 = 夹在 archive 与 pin 之间）。
+             * 「转正」的**主入口：工作区节点右键菜单**（0.7.3 起）。
              *
-             * 两者都只渲染"属于某个临时任务的会话"（用共享快照里的 sessionIds 反查），
-             * 点了就打开同一个托盘面板并预选那个任务。`id` 用包命名空间，绝不复用官方 id（那会遮蔽它）。
+             * 官方工作区菜单（`ctx.contextMenus`，target: `workspace`）是公开的贡献点：
+             * 官方自己的 rename（order 100）/ delete（order 300）就用它注册，第三方条目按 order
+             * 与官方条目合并进同一个菜单。转正放在 order 250——rename 之后、delete 之前，
+             * 危险动作永远垫底。resolve 每次右键都会执行：按 workspaceId 反查任务，
+             * 不是本插件的任务节点就返回空数组（官方用同一机制做能力门控）。
+             *
+             * 图标：给 `icon: { key: 'dsh-temptask.workspace-promote' }`，字形从 `contextMenu.icon`
+             * 槽（keyed）按 key 投影——同槽注册一枚自绘爱心（0.1.5/0.1.7 的图标包导出名事故之后
+             * 本插件一律自绘）。图标注册不挑剔宿主：槽位缺失时只是菜单行上没有图，动作本身照常。
+             *
+             * 服务是可选的：没有 `ctx.contextMenus` 的宿主上整个入口不存在，转正退回
+             * 会话行 "…" 菜单与侧边栏行的爱心按钮。
              */
-            slots.inject('sidebar.workspaces.session.menu.item', () => slots.register({
-                name: 'sidebar.workspaces.session.menu.item',
-                id: `${NS}-promote`,
-                order: 500,
-                label: () => t('promote'),
-            }, (raw) => {
-                const injected = raw;
-                return React.createElement(PromoteSessionMenuItem, {
-                    sessionId: typeof injected.sessionId === 'string' ? injected.sessionId : '',
-                    runtime: isRuntime(injected.runtime) ? injected.runtime : runtime,
-                    tray: isTray(injected.tray) ? injected.tray : tray,
-                    cache: isStateCache(injected.cache) ? injected.cache : stateCache,
-                    ...(typeof injected.useMenuOpenState === 'function'
-                        ? {
-                            useMenuOpenState: injected.useMenuOpenState,
-                        }
-                        : {}),
-                });
-            }));
-            slots.inject('sidebar.workspaces.session.row.action', () => slots.register({
-                name: 'sidebar.workspaces.session.row.action',
-                id: `${NS}-promote`,
-                order: 150,
-                label: () => t('promote'),
-            }, (raw) => {
-                const injected = raw;
-                return React.createElement(PromoteSessionRowAction, {
-                    sessionId: typeof injected.sessionId === 'string' ? injected.sessionId : '',
-                    runtime: isRuntime(injected.runtime) ? injected.runtime : runtime,
-                    tray: isTray(injected.tray) ? injected.tray : tray,
-                    cache: isStateCache(injected.cache) ? injected.cache : stateCache,
-                });
-            }));
+            const contextMenus = ctx.get('contextMenus');
+            if (contextMenus !== undefined && typeof contextMenus.register === 'function') {
+                ctx.effect(() => {
+                    const disposeIcon = slots.register({ name: 'contextMenu.icon', key: `${NS}.workspace-promote` }, () => React.createElement(ICONS.heart, { size: 16 }));
+                    const disposeItem = contextMenus.register({
+                        target: 'workspace',
+                        order: 250,
+                        resolve: (value) => {
+                            const workspaceId = typeof value?.workspaceId === 'string' ? value.workspaceId : '';
+                            if (workspaceId.length === 0)
+                                return [];
+                            const state = stateCache.get();
+                            const task = state?.tasks.find((row) => row.workspaceId === workspaceId);
+                            if (task === undefined)
+                                return [];
+                            return [
+                                {
+                                    id: `${NS}-promote`,
+                                    label: t('promote'),
+                                    icon: { key: `${NS}.workspace-promote` },
+                                    // 菜单项没有可锚定的 DOM（菜单点完就关），转正面板本来就是居中模态，忽略锚点。
+                                    run: () => openPromoteForTask({ tray }, task.id, null),
+                                },
+                            ];
+                        },
+                    });
+                    return () => {
+                        disposeItem();
+                        disposeIcon();
+                    };
+                }, 'dsh-temptask: workspace promote menu');
+            }
+            /**
+             * **不再注册任何会话行槽位**（0.7.3 起）。
+             *
+             * 转正的对象是「临时任务」——一个临时**工作区**。DSH 的模型里工作区是一等公民、
+             * 会话只是挂在它下面的条目，所以这个动作只能挂在工作区节点上（见上面那条
+             * `contextMenus`）。历史两版都错过：先是会话行尾的悬停爱心
+             * （`sidebar.workspaces.session.row.action`），再是会话 "…" 菜单里的一行
+             * （`sidebar.workspaces.session.menu.item`）——两者都会在「未分组」的孤儿会话上
+             * 冒出来（任务节点删了、账本还认得它），把一个工作区级动作错误地画到会话上。
+             *
+             * 读者若想恢复会话级入口，先想清楚这一点：会话行上的按钮开口就得回答
+             * "这是给哪条会话转正"，而转正从来不针对会话。
+             */
             // 设置卡片：0.2.0-rc.1 与 0.1.x 都注册。
             // 配置通道（configForms / settingsScope）拿不到时，卡片自己走插件 HTTP 接口——
             // host 端会把写入路由到 profile 补丁或 config.json，所以卡片不会因为宿主版本而消失。
@@ -2301,14 +2260,11 @@ window.__ModuleLoader__.load({
             writeConfigField,
             configSourceLabel,
             createOpenSession,
-            // 转正：面板 + 两个官方会话行槽位的组件与它们用到的纯函数
+            // 转正：面板与它用到的纯函数（入口只有工作区右键菜单，走 contextMenus 服务）
             PromotePanel,
             PromoteErrorNote,
-            PromoteSessionMenuItem,
-            PromoteSessionRowAction,
             createStateCache,
             isStateCache,
-            findTaskBySession,
             initialPromoteTaskId,
             defaultPromoteName,
             folderNameFromText,
@@ -2327,7 +2283,6 @@ window.__ModuleLoader__.load({
             readStoredPromoteDir,
             writeStoredPromoteDir,
             PROMOTE_DIR_KEY,
-            NO_MENU_STATE,
         },
     };
     /** 设置卡片首次渲染的占位配置（真实值由 settingsScope 的 snapshot 覆盖）。 */

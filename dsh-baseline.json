@@ -1,7 +1,7 @@
 {
   "$comment": "本文件由 node scripts/compat-probe.mjs --write-baseline 生成，记录确认可用的宿主版本与接口表面，供后续升级比对。",
-  "runtime": "0.2.2-rc.3",
-  "recordedAt": "2026-11-16T17:40:36.305Z",
+  "runtime": "0.2.2-rc.5",
+  "recordedAt": "2026-11-29T18:01:09.690Z",
   "surface": {
     "hostServices": {
       "webServer": {
@@ -80,6 +80,12 @@
         "provided": true,
         "provider": "dsh-client-ui-workspace",
         "missingMembers": []
+      },
+      "contextMenus": {
+        "provided": true,
+        "provider": "dsh-client-ui-context-menu",
+        "missingMembers": [],
+        "membersUndetermined": true
       }
     },
     "slots": {
@@ -108,9 +114,9 @@
         "kind": "list",
         "scope": "root"
       },
-      "sidebar.workspaces.session.row.action": {
+      "contextMenu.icon": {
         "declared": true,
-        "kind": "list",
+        "kind": "keyed",
         "scope": "root"
       },
       "settings.section": {
@@ -127,32 +133,32 @@
     "packages": {
       "@deepseek-ai/dsh-session": {
         "present": true,
-        "version": "0.2.2-rc.3",
+        "version": "0.2.2-rc.5",
         "entry": true
       },
       "@deepseek-ai/dsh-workspace": {
         "present": true,
-        "version": "0.2.2-rc.3",
+        "version": "0.2.2-rc.5",
         "entry": true
       },
       "@deepseek-ai/dsh-api-session-controller": {
         "present": true,
-        "version": "0.2.2-rc.3",
+        "version": "0.2.2-rc.5",
         "entry": true
       },
       "@deepseek-ai/dsh-api-workspace-controller": {
         "present": true,
-        "version": "0.2.2-rc.3",
+        "version": "0.2.2-rc.5",
         "entry": true
       },
       "@deepseek-ai/dsh-client-ui-session": {
         "present": true,
-        "version": "0.2.2-rc.3",
+        "version": "0.2.2-rc.5",
         "entry": true
       },
       "@deepseek-ai/dsh-client-ui-workspace": {
         "present": true,
-        "version": "0.2.2-rc.3",
+        "version": "0.2.2-rc.5",
         "entry": true
       }
     }

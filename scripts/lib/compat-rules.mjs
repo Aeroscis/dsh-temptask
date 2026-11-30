@@ -147,7 +147,7 @@ export function diffSurface(before, after) {
     const b = after?.[group] ?? {}
     for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
       if (JSON.stringify(a[key]) === JSON.stringify(b[key])) continue
-      if (a[key] === undefined) changes.push(`${group}.${key}: 新增 ${describe(after[key])}`)
+      if (a[key] === undefined) changes.push(`${group}.${key}: 新增 ${describe(b[key])}`)
       else if (b[key] === undefined) changes.push(`${group}.${key}: 移除（原为 ${describe(a[key])}）`)
       else if (group === 'packages' && samePackageShape(a[key], b[key])) {
         versionOnly.push(`${group}.${key}: v${a[key].version} → v${b[key].version}`)
