@@ -437,7 +437,7 @@ border-box，主区因此正好 36，填满行的内容盒），以及宽栏那�
 pnpm install
 pnpm typecheck     # host + client 两套 tsconfig，strict
 pnpm build         # src/ → lib/ + client/client.js
-pnpm check:pack    # 发布形态自检 7 项（入口/源码/脚本是否都被 files 覆盖）
+pnpm check:pack    # 发布形态自检 8 项（入口/源码/脚本是否都被 files 覆盖）
 pnpm smoke         # 端到端/渲染冒烟测试（74 host + 63 client，不需要 DSH 进程）
 pnpm check:registration  # 用宿主真实的 dsh-client-modules 与 SlotCore 校验注册契约与槽位声明（需要 DSH 桌面应用）
 pnpm check:seed-parity   # 用宿主真实的 buildForkSeed 逐字节校验种子构造（需要 DSH 桌面应用）
