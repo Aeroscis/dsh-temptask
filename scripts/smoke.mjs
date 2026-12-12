@@ -18,7 +18,6 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
 import plugin, * as entry from '../lib/index.js';
-import * as chatPreset from '../lib/chat-preset.js';
 import * as configModule from '../lib/config.js';
 import * as describeModule from '../lib/describe.js';
 import * as seedModule from '../lib/seed.js';
@@ -1682,81 +1681,6 @@ try {
       assert.equal(promoted.ok, true, JSON.stringify(promoted));
       assert.ok(leaseState.observedLeases.length >= 1, '至少要读过一条来源会话');
       assert.deepEqual(leaseState.disposedLeases, leaseState.observedLeases, '读一条就该还一条');
-    });
-  }
-
-  /* ─── 「聊天」preset 的子插件：persona 与日期 ─── */
-  {
-    const date = chatPreset.formatChatDate(
-      new Date('2026-11-17T00:00:00+08:00'),
-      'Asia/Shanghai',
-    );
-    check('聊天 persona：日期按网页端中文格式渲染（带逗号和星期）', () => {
-      assert.equal(date, '2026年11月17日，星期二');
-    });
-
-    const registered = { sections: [], variables: [], suppressed: 0, restrictions: [], disposed: 0 };
-    const prompt = {
-      section(section) {
-        registered.sections.push(section);
-        return () => {};
-      },
-      variable(name, provider) {
-        registered.variables.push({ name, provider });
-        return () => {};
-      },
-      suppressRuntimeContext() {
-        registered.suppressed += 1;
-        return () => {};
-      },
-    };
-    const tools = {
-      schemas() {
-        return [{ name: 'create_skill' }, { name: 'working_directory' }];
-      },
-      restrict(filter) {
-        registered.restrictions.push(filter);
-        return () => {
-          registered.disposed += 1;
-        };
-      },
-    };
-    const loader = { await: () => Promise.resolve() };
-    const stub = {
-      tools,
-      get: (name) => {
-        if (name === 'systemPrompt') return prompt;
-        if (name === 'loader') return loader;
-        return undefined;
-      },
-      effect: (callback) => {
-        const disposer = callback();
-        return typeof disposer === 'function' ? disposer : () => {};
-      },
-    };
-    chatPreset.apply(stub);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    check('聊天 persona：只有一个 complete 段落，只注入当天日期、不写助手身份', () => {
-      assert.equal(registered.sections.length, 1);
-      const [persona] = registered.sections;
-      assert.equal(persona.complete, true);
-      assert.equal(persona.order, 0);
-      assert.match(persona.text, /^今天是\{\{temptask_chat_date\}\}。$/);
-      assert.ok(!persona.text.includes('DeepSeek'), '不能写死助手身份：聊天可能跑在别的 API 路由上');
-    });
-    check('聊天 persona：注册了日期变量，provider 每次组装都能给出当天日期', () => {
-      assert.equal(registered.variables.length, 1);
-      const [variable] = registered.variables;
-      assert.equal(variable.name, 'temptask_chat_date');
-      assert.match(variable.provider(), /^\d{4}年\d{1,2}月\d{1,2}日，星期[一二三四五六日]$/);
-    });
-    check('聊天 persona：抑制可选运行时上下文，且子插件声明依赖 prompt/tools/loader', () => {
-      assert.equal(registered.suppressed, 1);
-      assert.deepEqual(chatPreset.inject, ['systemPrompt', 'tools', 'loader']);
-    });
-    check('聊天模式：宿主 Loader 结算后，把全局工具从 preset 作用域一次摘掉', () => {
-      assert.deepEqual(registered.restrictions, [{ deny: ['create_skill', 'working_directory'] }]);
     });
   }
 

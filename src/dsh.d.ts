@@ -31,8 +31,6 @@ interface DshContext {
   readonly fiber?: DshFiberLike;
   /** 可选服务读取：拿到 undefined 时必须自行降级。 */
   get<T = unknown>(name: string): T | undefined;
-  /** Cordis 服务属性；这里只用到 tools（preset 作用域的工具限制）。 */
-  readonly tools?: DshToolsService;
   /** 硬依赖注入：依赖出现后才执行回调，随该 fiber 卸载自动回收。 */
   inject(names: string[], callback: (ctx: DshContext) => void | (() => void)): () => void;
   on(
@@ -63,50 +61,6 @@ interface DshCommandDefinition {
 }
 interface DshCommandsService {
   register(definition: DshCommandDefinition): () => void;
-}
-
-/**
- * `ctx.systemPrompt` — agent 的系统提示词注册表。
- *
- * 「聊天」preset 的子插件用它在 preset 作用域里注册：
- *   - 日期变量（persona 文本通过 `{{temptask_chat_date}}` 引用）；
- *   - 一个 `complete` 段落，让这句 persona 成为整段系统提示词；
- *   - 运行时上下文抑制，去掉可选上下文。
- */
-interface DshSystemPromptSection {
-  name: string;
-  order: number;
-  text: string | ((context: unknown) => string);
-  /** 默认 true；false 时原样保留文本，不插值 `{{…}}`。 */
-  interpolate?: boolean;
-  /** 只有一个生效的 complete 段落；它会成为该 agent 的完整系统提示词。 */
-  complete?: boolean;
-}
-interface DshSystemPromptService {
-  section(section: DshSystemPromptSection): () => void;
-  variable(name: string, provider: (context: unknown) => string | undefined): () => void;
-  suppressRuntimeContext(): () => void;
-}
-
-/**
- * `ctx.tools` — 工具注册表（这里只用到「读全局工具名」与「按 agent 作用域限制」）。
- *
- * 聊天模式没有任何自己的工具，但宿主层还有 `working_directory` 这种不随 preset
- * 走的全局工具。`restrict({ deny })` 把这些全局工具从聊天 agent 的视图里摘掉；
- * 只限制继承的全局工具，不碰本作用域自己注册的工具。
- */
-interface DshToolSchemaLike {
-  readonly name: string;
-}
-interface DshToolsService {
-  /** 省略 scope = 全局视图；只用于读出要 deny 的名字。 */
-  schemas(scope?: unknown, toolSet?: unknown): DshToolSchemaLike[];
-  restrict(filter: { allow?: string[]; deny?: string[] }): () => void;
-}
-
-/** `ctx.loader` — 宿主 Loader；`await()` 等整棵宿主树结算完。 */
-interface DshLoaderService {
-  await(): Promise<void>;
 }
 
 /** `ctx.webServer` — 浏览器 HTTP 载体。 */
