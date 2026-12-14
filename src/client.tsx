@@ -1389,6 +1389,9 @@ interface TrayProps {
   cache?: StateCache;
 }
 
+/** 面板可见时重读 `/state` 的间隔：任务列表的「运行中」靠它跟上真实回合状态。 */
+const TASKS_REFRESH_MS = 3000;
+
 function TemptaskTray(props: TrayProps): React.ReactElement | null {
   const { runtime, tray } = props;
   // 配置通道可能由外部注入（离线渲染自测用），否则用 apply 时解析到的那个
@@ -1415,18 +1418,18 @@ function TemptaskTray(props: TrayProps): React.ReactElement | null {
 
   React.useEffect(() => {
     if (state.panel === 'none') return undefined;
-    let alive = true;
-    void call<TemptaskState>('/state', 'GET').then((result) => {
-      if (!alive || !result.ok) return;
-      const value = result as unknown as TemptaskState;
-      setSnapshot(value);
-      setTasks(value.tasks);
-      cache?.set(value);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [state.panel, cache]);
+    // 面板开着的时候**定时重读**，而不是只读一次。
+    //
+    // 为什么必须轮询：任务列表里的「运行中」是宿主按 `sessionController.state().running`
+    // 现算的，只在打开那一刻取一次快照，回合结束之后标签还会停在绿色——这正是
+    // "一直亮到切走工作区"的那种表现（切走会重挂面板、重新读一次）。
+    // 只在面板可见时轮询；`/state` 对空闲会话不会读盘（见 isSessionRunning）。
+    void reload();
+    const timer = setInterval(() => {
+      void reload();
+    }, TASKS_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [state.panel, reload]);
 
   const close = React.useCallback((): void => {
     tray.set({ panel: 'none', anchor: null, message: undefined });
@@ -1831,7 +1834,7 @@ function CleanDialog(props: CleanDialogProps): React.ReactElement {
                 <span className="__tt_tag">
                   {task.status === 'active' ? runtime.t('active') : runtime.t('closed')}
                 </span>
-                {task.live ? <span className="__tt_tag __tt_tagLive">{runtime.t('liveTag')}</span> : null}
+                {task.running ? <span className="__tt_tag __tt_tagLive">{runtime.t('liveTag')}</span> : null}
                 {!task.workspacePresent ? (
                   <span className="__tt_tag">{runtime.t('missingNode')}</span>
                 ) : null}
@@ -1840,7 +1843,7 @@ function CleanDialog(props: CleanDialogProps): React.ReactElement {
           </div>
         </div>
       )}
-      {tasks.some((task) => task.live) ? (
+      {tasks.some((task) => task.running) ? (
         <p className="__tt_hint">{runtime.t('liveWarning')}</p>
       ) : null}
       {error !== null ? <p className="__tt_error">❌ {error}</p> : null}
@@ -2555,7 +2558,7 @@ function PromotePanel(props: PromotePanelProps): React.ReactElement {
         <p className="__tt_hint">
           {carry ? runtime.t('promoteConfirmCarry') : runtime.t('promoteConfirmNoCarry')}
         </p>
-        {selected.live ? <p className="__tt_hint">⚠️ {runtime.t('promoteLiveHint')}</p> : null}
+        {selected.running ? <p className="__tt_hint">⚠️ {runtime.t('promoteLiveHint')}</p> : null}
         {error !== null ? <PromoteErrorNote error={error} label={runtime.t('promoteFailed')} /> : null}
       </ModalShell>
     );
@@ -2662,7 +2665,7 @@ function PromotePanel(props: PromotePanelProps): React.ReactElement {
                 <span className="__tt_itemLabel" title={tooltipOf(task)}>
                   {workspaceName}
                 </span>
-                {task.live ? (
+                {task.running ? (
                   <span className="__tt_tag __tt_tagLive">{runtime.t('liveTag')}</span>
                 ) : null}
                 {!task.workspacePresent ? (

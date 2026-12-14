@@ -1,7 +1,7 @@
 {
   "$comment": "本文件由 node scripts/compat-probe.mjs --write-baseline 生成，记录确认可用的宿主版本与接口表面，供后续升级比对。",
-  "runtime": "0.2.2-rc.5",
-  "recordedAt": "2026-12-12T14:33:58.165Z",
+  "runtime": "0.3.0-rc.1",
+  "recordedAt": "2026-12-14T02:04:30.703Z",
   "surface": {
     "hostServices": {
       "webServer": {
@@ -24,9 +24,14 @@
         "provider": "dsh-api-session-controller",
         "missingMembers": []
       },
+      "desktopFiles": {
+        "provided": true,
+        "provider": "dsh-api-workspace-files",
+        "missingMembers": []
+      },
       "sessions": {
         "provided": true,
-        "provider": "dsh-session",
+        "provider": "dsh-session-store",
         "missingMembers": []
       },
       "agents": {
@@ -116,34 +121,39 @@
       }
     },
     "packages": {
-      "@deepseek-ai/dsh-session": {
+      "@deepseek-ai/dsh-session-store": {
         "present": true,
-        "version": "0.2.2-rc.5",
+        "version": "0.3.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-workspace": {
         "present": true,
-        "version": "0.2.2-rc.5",
+        "version": "0.3.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-api-session-controller": {
         "present": true,
-        "version": "0.2.2-rc.5",
+        "version": "0.3.0-rc.1",
+        "entry": true
+      },
+      "@deepseek-ai/dsh-api-workspace-files": {
+        "present": true,
+        "version": "0.3.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-api-workspace-controller": {
         "present": true,
-        "version": "0.2.2-rc.5",
+        "version": "0.3.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-client-ui-session": {
         "present": true,
-        "version": "0.2.2-rc.5",
+        "version": "0.3.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-client-ui-workspace": {
         "present": true,
-        "version": "0.2.2-rc.5",
+        "version": "0.3.0-rc.1",
         "entry": true
       }
     }

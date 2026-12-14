@@ -117,6 +117,24 @@ interface DshConfigEditorService {
   edit(entry: unknown, change: (current: unknown, inherited: unknown) => unknown): Promise<void>;
 }
 
+/**
+ * `ctx.desktopFiles` — 宿主桌面文件操作（`@deepseek-ai/dsh-api-workspace-files`，
+ * DSH 0.2.3-alpha.3 起提供）。它先经宿主文件系统核对路径，桌面不可用或路径没有
+ * 宿主映射时抛错。更早的宿主没有这个服务，退回 `sessionController` 的同名能力。
+ */
+interface DshDesktopFilesService {
+  /** 这份部署能不能把宿主路径交给桌面。 */
+  canOpen(): boolean;
+  /**
+   * 打开（或 `action: 'reveal'` 定位）一个宿主路径。
+   * 第二个参数是**必需**的 AbortSignal：实现第一行就 `signal.throwIfAborted()`。
+   */
+  open(
+    request: { path: string; action?: 'reveal'; application?: string },
+    signal: AbortSignal,
+  ): Promise<{ opened: true }>;
+}
+
 /** `ctx.sessionController` — 会话业务面（`ctx.remote.session` 的 host 实现）。 */
 interface DshSessionControllerService {
   /**
@@ -134,11 +152,28 @@ interface DshSessionControllerService {
    * 注意：**不能**用它销毁会话本身——会话对象的生命周期归创建它的 agent 工厂所有。
    */
   cancel?(request: { sessionId: string }): Promise<unknown>;
-  /** 宿主桌面能否打开/定位路径（无 GUI 宿主为 false）。 */
+  /**
+   * 读某会话**被动执行状态**（DSH 0.2.3-alpha.3 起有）。`running` 才是「正在跑一轮」，
+   * 与「会话还在内存里」（`sessions.get() !== undefined`）不是一回事：0.3.x 的会话是
+   * 存储持有的，回合结束后仍留在 store 里，所以不能拿"在内存里"当运行判据。
+   *
+   * 实现（`state/controller.ts` 的 `readState`）：Agent 活着时直接读 `agent.status`，
+   * 不去读持久化；没有 Agent 时才做一次历史观察。因此调用方应先判"在内存里"再问它，
+   * 免得对每条冷任务都读一次盘。
+   */
+  state?(
+    request: { sessionId: string },
+    signal: AbortSignal,
+  ): Promise<{ readonly running?: boolean; readonly active?: boolean } | undefined>;
+  /**
+   * 宿主桌面能否打开/定位路径（无 GUI 宿主为 false）。
+   * @deprecated DSH 0.2.3-alpha.3 起由 `ctx.desktopFiles.canOpen()` 接管；这里只留给旧宿主。
+   */
   canOpenWorkspacePath?(): boolean;
   /**
    * 在宿主桌面的文件管理器里打开（或 `action: 'reveal'` 定位）一个**路径**。
    * 它接受任意路径、不限于已注册的工作区——本插件用它打开任务根目录。
+   * @deprecated DSH 0.2.3-alpha.3 起由 `ctx.desktopFiles.open()` 接管；这里只留给旧宿主。
    */
   openWorkspacePath?(
     request: { path: string; action?: 'reveal' },
@@ -148,6 +183,14 @@ interface DshSessionControllerService {
 
 /** `ctx.agents` — agent 注册表与工厂（sessionController 不可用时的降级路径）。 */
 interface DshAgentsService {
+  /**
+   * 取内存里活着的 Agent（`ctx.agents.get`）。用它当"运行中"的廉价前置判据：
+   * 没有 Agent 就一定没有回合在跑，而 `sessionController.state()` 对没有 Agent 的会话
+   * 会退化成读一次持久化历史——`/state` 是 2.5 秒轮询的热路径，不能对每条空闲任务都读盘。
+   * @param id - 会话 id。
+   * @returns 活着的 Agent，或 undefined。
+   */
+  get?(id: string): { readonly id?: string } | undefined;
   /**
    * 建一条会话（可选带种子）。
    *

@@ -785,6 +785,8 @@ check('清理确认框按策略如实描述会话去向，并标出正在运行�
       status: 'active',
       workspacePresent: true,
       live: true,
+      // 语义已拆分（B1 回归）：live 只表示"会话还在宿主内存里"，「运行中」标签看的是 running。
+      running: true,
     },
   ];
   const archive = render(internals.CleanDialog, {
@@ -806,6 +808,19 @@ check('清理确认框按策略如实描述会话去向，并标出正在运行�
     onDone: () => {},
   });
   assert.ok(keep.includes('留在「未分组」'), keep);
+
+  // B1 回归：0.3.x 起会话回合结束后仍留在宿主内存里（live 常真），
+  // 「运行中」标签必须看 running，不能再拿 live 当运行判据。
+  const idleButLive = [{ ...tasks[0], live: true, running: false }];
+  const idle = render(internals.CleanDialog, {
+    runtime,
+    tasks: idleButLive,
+    policy: 'archive',
+    onClose: () => {},
+    onDone: () => {},
+  });
+  assert.equal(idle.includes('运行中'), false, '回合结束后（live 仍在）不应再显示「运行中」');
+  assert.equal(idle.includes('会先中止'), false, '没有运行中的任务时不应提示会中止当轮');
 });
 
 check('第三号按钮：能打开文件夹就「打开根目录」，否则退回「复制根目录」', () => {
@@ -1044,6 +1059,7 @@ const promoteTasks = [
     createdAt: 2,
     status: 'active',
     live: true,
+    running: true,
     title: '修复登录 bug',
     workspacePresent: true,
     sessionIds: ['s-live-1', 's-live-2'],
@@ -1669,4 +1685,3 @@ check('ZH / EN 两个词典 key 完全对齐（漏一条就是半截中文半截
 });
 
 console.log(`\n✅ client 全部 ${passed} 项通过`);
-

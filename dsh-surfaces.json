@@ -33,10 +33,17 @@
           "create",
           "cancel",
           "fork",
-          "canOpenWorkspacePath",
-          "openWorkspacePath"
+          "state"
         ],
-        "why": "开临时任务会话、取消、转正时 fork 历史"
+        "why": "开临时任务会话、取消、转正时 fork 历史；`state().running` 是「运行中」的唯一判据（0.3.x 起会话回合结束后仍留在内存里，不能再用 sessions.get 当运行判据）"
+      },
+      {
+        "name": "desktopFiles",
+        "members": [
+          "canOpen",
+          "open"
+        ],
+        "why": "src/sessions.ts 在宿主文件管理器里打开任务根目录（0.2.3-alpha.3 起；更早的宿主退回 sessionController.openWorkspacePath，代码里两条都留着）"
       },
       {
         "name": "sessions",
@@ -85,16 +92,18 @@
       }
     ],
     "packages": [
-      "dsh-session",
+      "dsh-session-store",
       "dsh-workspace",
-      "dsh-api-session-controller"
+      "dsh-api-session-controller",
+      "dsh-api-workspace-files"
     ],
     "providerPackages": [
       "dsh-host-webserver",
       "dsh-commands",
       "dsh-workspace",
       "dsh-api-session-controller",
-      "dsh-session",
+      "dsh-session-store",
+      "dsh-api-workspace-files",
       "dsh-agent",
       "dsh-session-query",
       "dsh-agent-preset-registry",
@@ -152,7 +161,7 @@
     ],
     "providerPackages": [
       "dsh-api-workspace-controller",
-      "dsh-session",
+      "dsh-session-store",
       "dsh-client-ui-renderer",
       "dsh-client-locale",
       "dsh-client-ui-workspace",

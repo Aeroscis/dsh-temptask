@@ -106,8 +106,16 @@ export interface TaskView extends Task {
   title?: string;
   /** 工作区是否仍在注册表里。 */
   workspacePresent: boolean;
-  /** 该任务当前的会话是否还活着（运行中）——UI 用它显示「运行中」并在删除时提示会中止当轮。 */
+  /**
+   * 该任务当前的会话是否还在宿主内存里——用于"复用会话还是新建"以及删除前要不要先取消。
+   * **不要**拿它当「运行中」：0.3.x 的会话由存储持有，回合结束后仍在内存里。
+   */
   live: boolean;
+  /**
+   * 该任务当前的会话是否正在跑一轮（`sessionController.state().running`）。
+   * UI 的「运行中」标签、以及"删除/转正会先中止当轮"的提示都看它。
+   */
+  running: boolean;
   /**
    * 该任务名下的**全部**会话（`workspace.sessionIds` ∪ 记录里的最后一条）。
    *

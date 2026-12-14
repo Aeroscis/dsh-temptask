@@ -273,7 +273,7 @@ border-box，主区因此正好 36，填满行的内容盒），以及宽栏那�
 | 任务名称（输入框、`nameTemplate`、重命名显示名） | **整条删除** | 工作区标题默认取目录 basename，DSH 只在显式 `rename` 时才改它 —— 会话标题属于**会话行**，不属于节点。所以本插件**不碰**工作区标题（早期版本曾把 DSH 总结的会话标题写回节点，结果每轮对话都可能给节点改名、还会覆盖手工改的名字，已删除，并留了一条回归用例）。要改名就在节点上右键重命名（官方能力） |
 | 任务根目录放在用户自选路径 | `<DSH_HOME>/dsh-temptask` | 放在 DSH 自己的目录下，不掺进用户的工作目录；目录名 = 时间戳，一个任务一个目录，天然不重名、可排序 |
 | 命令解析支持参数带空格 | `/temptask open "2026-09-27"` | 支持单/双引号包裹（目录名是时间戳） |
-| 右键菜单里的「复制任务路径」 | 那一行改为 **打开任务根目录**（官方 `sessionController.openWorkspacePath`，它接受任意路径）；宿主不能打开文件夹时自动退回"复制"。**复制始终留在齿轮里**（次要动作不跟主按钮抢位置） | 「打开」是目的地动作，「复制」是它的权宜替代——但粘进终端/编辑器仍有用，所以两者都留，只是分层：能用就用打开，不能用才复制 |
+| 右键菜单里的「复制任务路径」 | 那一行改为 **打开任务根目录**（官方 `ctx.desktopFiles.open()`，0.2.3-alpha.3 前的宿主退回 `sessionController.openWorkspacePath`，两者的路径口径都是"任意路径"）；宿主不能打开文件夹时自动退回"复制"。**复制始终留在齿轮里**（次要动作不跟主按钮抢位置） | 「打开」是目的地动作，「复制」是它的权宜替代——但粘进终端/编辑器仍有用，所以两者都留，只是分层：能用就用打开，不能用才复制 |
 | 「把工作区移动到别的目录」（改 `path`） | **不存在这个能力**：改成「搬目录 → 删旧节点记录 → 在新路径建记录」三步编排（`promote.ts`） | 注册表只有 `create/get/list/delete/resolveByPath/insertBefore`，实体只有 `setTitle/attachSession/...`；记录的键就是 realpath 归一化后的路径字符串，**没有 setPath/move**。所以"移动工作区"只能表现为"换一个目录重新登记"，旧记录必须显式删掉，否则侧边栏会留一个指向空路径的死节点 |
 | 「强制改写会话的 cwd，把对话直接移动过去」 | **明确不做**：改用官方 fork 的种子机制，在**新 cwd 下重建一条会话**（历史完整、id 是新的），旧会话按现有策略归档 | 全库没有 `setCwd`/`updateHeader`；JSONL 存储是**仅追加**的，header 是带校验和的 Zstandard 帧，日志所在项目目录名还编码了 cwd（`--<normalized-cwd>--/`）。硬改盘上字节的失败模式是**整段对话被判为损坏、读不出来**——拿用户的历史去赌一个"看起来更干净"的实现，不划算。种子路径则是官方 `sessionController.fork()` 自己走的那条路（`agents.create({ seed, inheritedEventCount, meta })`），只是把 `meta.cwd` 指向新家 |
 | 「清理任务时连会话一起删掉」 | **不做**：只调官方的 `archiveSession` | DSH 没有删除会话的接口：会话日志仅追加，`dsh-session-persistence` 明写 "No deletion or retention API — pruning stored sessions is out-of-band backend maintenance"，`dsh-workspace` 也把 session deletion 列为缺失能力。从磁盘上删要同时动会话目录、`session_projcache` 与 `workspace.json` 里的账目，那是用户自己的带外维护，插件不碰。归档是官方能力，且官方提供「取消归档」（`unarchiveSession`：`0.1.7-rc.2` 起有，`0.1.5-rc.2` 没有；`0.2.1-rc.2` / `rc.3` 现场核对过），所以不存在"归档了就拿不回来"的问题——被删任务归档下来的会话，取消归档后会落在「未分组」里，只是它的 cwd 已经没了（彻底清理的手工步骤与路径见 README 的《想连痕迹一起清掉》） |
@@ -406,7 +406,8 @@ border-box，主区因此正好 36，填满行的内容盒），以及宽栏那�
     - **种子与注册契约仍一致**：`check:seed-parity` 对着 `dsh-session@0.2.2-rc.1` 10 项全过，
       `check:registration` 对着 `dsh-client-modules@0.2.2-rc.1` 3 项全过。
 - **依赖的宿主能力**（缺失时逐项降级，**任何一种缺失都不会让插件加载失败**）：
-  `sessionController`（`create` / `cancel` / `openWorkspacePath`）、`workspaceRegistry`、`commands`、
+  `sessionController`（`create` / `cancel`）、`desktopFiles`（`canOpen` / `open`，0.2.3-alpha.3 前的宿主退回
+  `sessionController.openWorkspacePath`）、`workspaceRegistry`、`commands`、
   `webServer`；配置侧在 0.1.x 用 `settings` 命名空间、在 0.2.0-rc.1 起用 `configEditor`
   （两者都没有时退回 `<dataDir>/config.json`）；客户端用 `configForms`（0.2.0-rc.1）或
   `settingsScope`（0.1.x），插槽 `sidebar.panellist` / `main` / `shell.overlay` / `settings.section`
@@ -457,7 +458,7 @@ pnpm check         # typecheck + build + check:pack + smoke + check:registration
 "目录/节点/记录三样同步清"、命令预览语义、`session/disposed → closed`、外部会话自动登记、
 同名消歧、路径穿越防护（伪造 `dirName=../` 的记录必须被拒绝且根目录外文件毫发无损）、
 记录损坏备份重建、启动对账丢弃幽灵记录、`autoCleanDays` 清理+归档会话、
-**缺 workspaceRegistry 时拒绝建任务并回滚目录**、**`/open-root` 走官方 `openWorkspacePath` 打开任务
+**缺 workspaceRegistry 时拒绝建任务并回滚目录**、**`/open-root` 走官方 `desktopFiles.open`（旧宿主 `openWorkspacePath`）打开任务
 根目录**、**宿主不能打开文件夹时能力位为 false 且接口如实返回原因**、
 **数据安全：在任务根目录里放未登记的目录/文件，`clean --all` 与 `autoCleanDays` 都不能碰它们**、
 两个 host 进程并发、服务全缺失时优雅降级；
