@@ -4,6 +4,44 @@
 
 发布渠道：npm [`@aeroscis/dsh-temptask`](https://www.npmjs.com/package/@aeroscis/dsh-temptask) · 源码 <https://github.com/Aeroscis/dsh-temptask>
 
+## [0.8.1] — 2026-12-14
+
+### 兼容：DSH 0.3.0
+
+- **范围放宽到 0.3.x**：`engines.dsh` 与 peer 加 `^0.3.0-0`；`dsh-baseline.json` 推进到 0.3.0-rc.1。
+- **「打开根目录」换宿主接口**：优先 `ctx.desktopFiles.open({ path }, signal)`，
+  旧宿主退回 `sessionController.openWorkspacePath`（0.3.0 里旧方法已不存在）。
+- **「运行中」判据修正**：0.3.x 起会话由存储持有，回合结束后仍留在内存里，原来看
+  「会话还在不在内存里」的判据会让标签一直亮。现在唯一判据是
+  `sessionController.state().running`（宿主实现直接读 `agent.status`，不读盘）；
+  先用 `agents.get()` 判活，避免对空闲任务触发持久化读取。`live` 只保留给
+  「复用会话 / 删除前先取消」这些原语义。
+- **面板打开期间每 3 秒重读 `/state`**：原来只在打开时取一次快照，回合结束后标签停在旧快照上
+  （实测表现为「一直绿，切走工作区才消失」）。
+- 在 0.3.0-rc.1 上实测：建任务、打开根目录、停止、转正，以及任务行「运行中」的出现与消失。
+
+## [0.8.0] — 2026-12-12
+
+### 变更：撤掉本插件自带的「聊天」预设
+
+- **为什么撤**：DSH 官方即将支持聊天模式，这一个模式由宿主自己提供、对本 profile 里所有
+  会话生效，与本插件重复。同一份 profile 里出现两个「聊天」入口，用户分不清该选哪个，
+  而且本插件这份只是把一个 preset 行插进别人的组合里，能力边界（没有工具、只注入日期）
+  要自己维护，长期是负债。
+- **撤掉的内容**：`preset-chat` 行（`cordis.patch.yml`）、`@aeroscis/dsh-temptask/chat-preset`
+  子插件（`src/chat-preset.ts` 与 `lib/chat-preset.js`）、`package.json` 的 `./chat-preset`
+  导出、`dsh.d.ts` 里只为它存在的 `systemPrompt` / `tools` / `loader` 服务声明及其
+  `DshSystemPromptSection` 等类型、`scripts/smoke.mjs` 的「聊天 persona」5 项用例。
+- **`dsh-surfaces.json`**：移除 `systemPrompt` 与 `tools` 两个 host 服务，并从
+  `providerPackages` 去掉 `dsh-system-prompt`、`dsh-tools`；`dsh-baseline.json` 按宿主
+  0.2.2-rc.5 重新记录参照（比对结果 UNCHANGED）。
+- **已经用了旧「聊天」预设的会话**：宿主按会话日志里记录的 preset id 恢复，id 是 `chat`；
+  预设声明从本插件撤掉后，那几条会话打开时会报 `agent-preset/not-found`。这是宿主层面的
+  行为，本插件无法替它兜底——需要的话用官方聊天模式新建会话重聊。
+- **文档**：README 删掉「聊天模式（用 API 临时聊天）」整节；DESIGN 删掉「为什么做成 preset」
+  一节与发版核对里对应的验证步骤；顺带把文档与 CI 注释里的冒烟测试数改回实际值
+  （74 host + 63 client）。
+
 ## [0.7.3] — 2026-11-30
 
 ### 变更：转正入口收束到工作区节点右键，撤掉全部会话级入口

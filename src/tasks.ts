@@ -22,6 +22,7 @@ import {
   cancelSession,
   createSessionForDir,
   isSessionLive,
+  isSessionRunning,
   messageOf,
 } from './sessions.js';
 import type { TaskStoreFile } from './store.js';
@@ -216,7 +217,7 @@ export class TemptaskManager {
       dataFile: this.deps.store.file,
       configSource: this.deps.configSource(),
       config: { ...config, rootDir: this.rootDir() },
-      tasks: this.listSorted(),
+      tasks: await this.withRunning(this.listSorted()),
       warnings: [...this.warnings],
       capabilities: this.deps.capabilities(),
       sideSessionDetected: this.deps.sideSessionDetected(),
@@ -252,10 +253,29 @@ export class TemptaskManager {
       ...task,
       workspacePresent: workspace !== undefined,
       live: isSessionLive(this.deps.ctx, task.sessionId),
+      // 先占位：真正的值要问一次会话状态（异步），由 `withRunning()` 填。
+      running: false,
       sessionIds,
     };
     if (workspace !== undefined) view.title = workspace.title;
     return view;
+  }
+
+  /**
+   * 给视图补上 `running`。
+   *
+   * 为什么单独一步：`live`（还在宿主内存里）同步就能判，而"正在跑一轮"只有会话服务答得出来
+   * （`sessionController.state()` 是异步的）。`toView()` 保持同步，免得每个调用方都变异步；
+   * 真正给界面用的两处（`/state` 与 `/candidates`）在返回前补这一次。冷会话在
+   * `isSessionRunning()` 里按内存先判掉，不会为它读一次持久化状态。
+   */
+  private async withRunning(views: TaskView[]): Promise<TaskView[]> {
+    await Promise.all(
+      views.map(async (view) => {
+        view.running = await isSessionRunning(this.deps.ctx, view.sessionId);
+      }),
+    );
+    return views;
   }
 
   /* ─────────────────────────── 写操作 ─────────────────────────── */
@@ -505,7 +525,7 @@ export class TemptaskManager {
       typeof options.limit === 'number' && Number.isFinite(options.limit)
         ? Math.max(1, Math.min(50, Math.trunc(options.limit)))
         : CANDIDATE_LIMIT;
-    const views = this.listSorted();
+    const views = await this.withRunning(this.listSorted());
     const sliced = views.slice(0, limit);
     const describeSessions = this.deps.ctx.get('sessionQuery') !== undefined;
 

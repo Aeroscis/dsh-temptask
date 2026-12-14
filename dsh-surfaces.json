@@ -33,10 +33,17 @@
           "create",
           "cancel",
           "fork",
-          "canOpenWorkspacePath",
-          "openWorkspacePath"
+          "state"
         ],
-        "why": "开临时任务会话、取消、转正时 fork 历史"
+        "why": "开临时任务会话、取消、转正时 fork 历史；`state().running` 是「运行中」的唯一判据（0.3.x 起会话回合结束后仍留在内存里，不能再用 sessions.get 当运行判据）"
+      },
+      {
+        "name": "desktopFiles",
+        "members": [
+          "canOpen",
+          "open"
+        ],
+        "why": "src/sessions.ts 在宿主文件管理器里打开任务根目录（0.2.3-alpha.3 起；更早的宿主退回 sessionController.openWorkspacePath，代码里两条都留着）"
       },
       {
         "name": "sessions",
@@ -82,43 +89,26 @@
           "edit"
         ],
         "why": "设置项写入"
-      },
-      {
-        "name": "systemPrompt",
-        "members": [
-          "section",
-          "variable",
-          "suppressRuntimeContext"
-        ],
-        "why": "src/chat-preset.ts 注册「聊天」模式的 persona、当天日期变量，并抑制可选运行时上下文"
-      },
-      {
-        "name": "tools",
-        "members": [
-          "schemas",
-          "restrict"
-        ],
-        "why": "src/chat-preset.ts 读出宿主全局工具名，并把它们从「聊天」preset 的 agent 视图里摘掉"
       }
     ],
     "packages": [
-      "dsh-session",
+      "dsh-session-store",
       "dsh-workspace",
-      "dsh-api-session-controller"
+      "dsh-api-session-controller",
+      "dsh-api-workspace-files"
     ],
     "providerPackages": [
       "dsh-host-webserver",
       "dsh-commands",
       "dsh-workspace",
       "dsh-api-session-controller",
-      "dsh-session",
+      "dsh-session-store",
+      "dsh-api-workspace-files",
       "dsh-agent",
       "dsh-session-query",
       "dsh-agent-preset-registry",
       "dsh-agent-default-model",
-      "dsh-config-editor",
-      "dsh-system-prompt",
-      "dsh-tools"
+      "dsh-config-editor"
     ]
   },
   "client": {
@@ -171,7 +161,7 @@
     ],
     "providerPackages": [
       "dsh-api-workspace-controller",
-      "dsh-session",
+      "dsh-session-store",
       "dsh-client-ui-renderer",
       "dsh-client-locale",
       "dsh-client-ui-workspace",

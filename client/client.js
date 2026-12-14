@@ -65,7 +65,7 @@ window.__ModuleLoader__.load({
     /**
      * 客户端半边的版本 —— **构建期注入，不要手写**。
      *
-     * `0.7.3` 是 `scripts/build-client.mjs` 的替换点：包装 ModuleLoader
+     * `0.8.1` 是 `scripts/build-client.mjs` 的替换点：包装 ModuleLoader
      * 包时换成当时的 `package.json` 的 `version`，找不到占位符就直接构建失败。浏览器里
      * 读不到 `package.json`，所以这一半只能在构建期定版。
      *
@@ -76,7 +76,7 @@ window.__ModuleLoader__.load({
      * 历史：0.4.0 忘了改这里的字面量，发布出去的包里 host 报 `0.4.0`、界面报 `0.3.3`，
      * 设置卡片与 `?` 气泡一直挂着"两半版本不一致"的告警。改成注入后不可能再漂移。
      */
-    const CLIENT_VERSION = '0.7.3';
+    const CLIENT_VERSION = '0.8.1';
     /**
      * `?` 气泡的"鼠标离开后自动收起"延迟（毫秒）。
      * 取值依据：450ms 是「不误收」与「不显得拖沓」之间的取值（600ms 偏慢）。
@@ -1013,6 +1013,8 @@ window.__ModuleLoader__.load({
         }
         return React.createElement('div', { className: shell }, props.children, row(!wide));
     }
+    /** 面板可见时重读 `/state` 的间隔：任务列表的「运行中」靠它跟上真实回合状态。 */
+    const TASKS_REFRESH_MS = 3000;
     function TemptaskTray(props) {
         const { runtime, tray } = props;
         // 配置通道可能由外部注入（离线渲染自测用），否则用 apply 时解析到的那个
@@ -1038,19 +1040,18 @@ window.__ModuleLoader__.load({
         React.useEffect(() => {
             if (state.panel === 'none')
                 return undefined;
-            let alive = true;
-            void call('/state', 'GET').then((result) => {
-                if (!alive || !result.ok)
-                    return;
-                const value = result;
-                setSnapshot(value);
-                setTasks(value.tasks);
-                cache?.set(value);
-            });
-            return () => {
-                alive = false;
-            };
-        }, [state.panel, cache]);
+            // 面板开着的时候**定时重读**，而不是只读一次。
+            //
+            // 为什么必须轮询：任务列表里的「运行中」是宿主按 `sessionController.state().running`
+            // 现算的，只在打开那一刻取一次快照，回合结束之后标签还会停在绿色——这正是
+            // "一直亮到切走工作区"的那种表现（切走会重挂面板、重新读一次）。
+            // 只在面板可见时轮询；`/state` 对空闲会话不会读盘（见 isSessionRunning）。
+            void reload();
+            const timer = setInterval(() => {
+                void reload();
+            }, TASKS_REFRESH_MS);
+            return () => clearInterval(timer);
+        }, [state.panel, reload]);
         const close = React.useCallback(() => {
             tray.set({ panel: 'none', anchor: null, message: undefined });
         }, [tray]);
@@ -1298,9 +1299,9 @@ window.__ModuleLoader__.load({
                     React.createElement("span", { className: "__tt_itemLabel", title: task.path }, labelOf(task)),
                     React.createElement("span", { className: "__tt_itemDir" }, task.dirName),
                     React.createElement("span", { className: "__tt_tag" }, task.status === 'active' ? runtime.t('active') : runtime.t('closed')),
-                    task.live ? React.createElement("span", { className: "__tt_tag __tt_tagLive" }, runtime.t('liveTag')) : null,
+                    task.running ? React.createElement("span", { className: "__tt_tag __tt_tagLive" }, runtime.t('liveTag')) : null,
                     !task.workspacePresent ? (React.createElement("span", { className: "__tt_tag" }, runtime.t('missingNode'))) : null)))))),
-            tasks.some((task) => task.live) ? (React.createElement("p", { className: "__tt_hint" }, runtime.t('liveWarning'))) : null,
+            tasks.some((task) => task.running) ? (React.createElement("p", { className: "__tt_hint" }, runtime.t('liveWarning'))) : null,
             error !== null ? React.createElement("p", { className: "__tt_error" },
                 "\u274C ",
                 error) : null));
@@ -1779,7 +1780,7 @@ window.__ModuleLoader__.load({
                     React.createElement("span", { className: "__tt_key" }, runtime.t('promoteTo')),
                     React.createElement("span", { className: "__tt_val" }, joinPath(parentDir.trim(), name.trim()))),
                 React.createElement("p", { className: "__tt_hint" }, carry ? runtime.t('promoteConfirmCarry') : runtime.t('promoteConfirmNoCarry')),
-                selected.live ? React.createElement("p", { className: "__tt_hint" },
+                selected.running ? React.createElement("p", { className: "__tt_hint" },
                     "\u26A0\uFE0F ",
                     runtime.t('promoteLiveHint')) : null,
                 error !== null ? React.createElement(PromoteErrorNote, { error: error, label: runtime.t('promoteFailed') }) : null));
@@ -1822,7 +1823,7 @@ window.__ModuleLoader__.load({
                         React.createElement("span", { className: "__tt_optionHead" },
                             React.createElement("span", { className: `__tt_radio${task.id === taskId ? ' __tt_radioOn' : ''}` }),
                             React.createElement("span", { className: "__tt_itemLabel", title: tooltipOf(task) }, workspaceName),
-                            task.live ? (React.createElement("span", { className: "__tt_tag __tt_tagLive" }, runtime.t('liveTag'))) : null,
+                            task.running ? (React.createElement("span", { className: "__tt_tag __tt_tagLive" }, runtime.t('liveTag'))) : null,
                             !task.workspacePresent ? (React.createElement("span", { className: "__tt_tag" }, runtime.t('promoteNoNodeTag'))) : null),
                         chatLine !== undefined ? React.createElement("span", { className: "__tt_preview" }, chatLine) : null,
                         meta !== undefined ? React.createElement("span", { className: "__tt_itemDir" }, meta) : null));

@@ -273,7 +273,7 @@ border-box，主区因此正好 36，填满行的内容盒），以及宽栏那�
 | 任务名称（输入框、`nameTemplate`、重命名显示名） | **整条删除** | 工作区标题默认取目录 basename，DSH 只在显式 `rename` 时才改它 —— 会话标题属于**会话行**，不属于节点。所以本插件**不碰**工作区标题（早期版本曾把 DSH 总结的会话标题写回节点，结果每轮对话都可能给节点改名、还会覆盖手工改的名字，已删除，并留了一条回归用例）。要改名就在节点上右键重命名（官方能力） |
 | 任务根目录放在用户自选路径 | `<DSH_HOME>/dsh-temptask` | 放在 DSH 自己的目录下，不掺进用户的工作目录；目录名 = 时间戳，一个任务一个目录，天然不重名、可排序 |
 | 命令解析支持参数带空格 | `/temptask open "2026-09-27"` | 支持单/双引号包裹（目录名是时间戳） |
-| 右键菜单里的「复制任务路径」 | 那一行改为 **打开任务根目录**（官方 `sessionController.openWorkspacePath`，它接受任意路径）；宿主不能打开文件夹时自动退回"复制"。**复制始终留在齿轮里**（次要动作不跟主按钮抢位置） | 「打开」是目的地动作，「复制」是它的权宜替代——但粘进终端/编辑器仍有用，所以两者都留，只是分层：能用就用打开，不能用才复制 |
+| 右键菜单里的「复制任务路径」 | 那一行改为 **打开任务根目录**（官方 `ctx.desktopFiles.open()`，0.2.3-alpha.3 前的宿主退回 `sessionController.openWorkspacePath`，两者的路径口径都是"任意路径"）；宿主不能打开文件夹时自动退回"复制"。**复制始终留在齿轮里**（次要动作不跟主按钮抢位置） | 「打开」是目的地动作，「复制」是它的权宜替代——但粘进终端/编辑器仍有用，所以两者都留，只是分层：能用就用打开，不能用才复制 |
 | 「把工作区移动到别的目录」（改 `path`） | **不存在这个能力**：改成「搬目录 → 删旧节点记录 → 在新路径建记录」三步编排（`promote.ts`） | 注册表只有 `create/get/list/delete/resolveByPath/insertBefore`，实体只有 `setTitle/attachSession/...`；记录的键就是 realpath 归一化后的路径字符串，**没有 setPath/move**。所以"移动工作区"只能表现为"换一个目录重新登记"，旧记录必须显式删掉，否则侧边栏会留一个指向空路径的死节点 |
 | 「强制改写会话的 cwd，把对话直接移动过去」 | **明确不做**：改用官方 fork 的种子机制，在**新 cwd 下重建一条会话**（历史完整、id 是新的），旧会话按现有策略归档 | 全库没有 `setCwd`/`updateHeader`；JSONL 存储是**仅追加**的，header 是带校验和的 Zstandard 帧，日志所在项目目录名还编码了 cwd（`--<normalized-cwd>--/`）。硬改盘上字节的失败模式是**整段对话被判为损坏、读不出来**——拿用户的历史去赌一个"看起来更干净"的实现，不划算。种子路径则是官方 `sessionController.fork()` 自己走的那条路（`agents.create({ seed, inheritedEventCount, meta })`），只是把 `meta.cwd` 指向新家 |
 | 「清理任务时连会话一起删掉」 | **不做**：只调官方的 `archiveSession` | DSH 没有删除会话的接口：会话日志仅追加，`dsh-session-persistence` 明写 "No deletion or retention API — pruning stored sessions is out-of-band backend maintenance"，`dsh-workspace` 也把 session deletion 列为缺失能力。从磁盘上删要同时动会话目录、`session_projcache` 与 `workspace.json` 里的账目，那是用户自己的带外维护，插件不碰。归档是官方能力，且官方提供「取消归档」（`unarchiveSession`：`0.1.7-rc.2` 起有，`0.1.5-rc.2` 没有；`0.2.1-rc.2` / `rc.3` 现场核对过），所以不存在"归档了就拿不回来"的问题——被删任务归档下来的会话，取消归档后会落在「未分组」里，只是它的 cwd 已经没了（彻底清理的手工步骤与路径见 README 的《想连痕迹一起清掉》） |
@@ -316,62 +316,6 @@ border-box，主区因此正好 36，填满行的内容盒），以及宽栏那�
 **降级通道**：宿主既没有 `configEditor`、也没有 settings 服务、或取不到 schemastery 时，
 插件不会加载失败，而是改用 `<dataDir>/config.json`（设置卡片会显示「配置来源」）。
 
-### 「聊天」模式为什么做成 preset，而不是新页面或新工具
-
-**为什么是 preset**：DSH 的「模式」就是 agent preset，声明必须由某个 bundle patch 插入。
-做成 preset 是唯一能同时满足这几件事的做法：出现在新建会话/空白会话的模式选择器里、
-可设为默认、只影响自己的会话、不用改宿主 Web UI。另开一个侧边栏入口也能开聊天会话，
-但那只是「快捷方式」，而且会把功能绑死在本插件自己的入口上；preset 是 profile 级的，
-所有会话入口都认它。被否掉的方案还有「给标准模式加一个隐藏工具/开关」——那会改变标准
-模式的提示词与工具目录，不是用户要的「另一个模式」。
-
-**为什么自己注册 persona，而不是直接用 `@deepseek-ai/dsh-persona`**：`dsh-persona` 的
-`prefix` 是静态字符串，不能每天变。聊天模式只注入网页端同样会注入的日期「今天是…」，
-日期必须每次组装时现算。一个 preset 子插件同时注册 `variable()`、
-`section({ complete: true })` 和 `suppressRuntimeContext()`，三件事在同一个作用域、同一个
-生命周期里，不会出现「persona 是一个包、日期是另一个包、其中一个没挂上」的半成品。它还
-顺带避免了第三方 preset 对 `@deepseek-ai/dsh-persona` 的额外依赖。
-
-**为什么不注入助手身份**：聊天模式可以用任意 API 路由，用户完全可能选非 DeepSeek 的模型；
-写死「该助手为 DeepSeek Chat，由深度求索公司创造」在别的路由上就是错的。因此 persona 只
-保留 `今天是<当天日期>。`，不写助手名字，也不写厂商名字。
-
-**为什么 `complete: true`**：聊天模式的系统提示词只保留日期；如果不用 complete，DSH 还会
-拼上 harness 身份、部署 persona、工具指引等段落，模型看到的就不再是这套精简提示词。
-`complete` 让渲染出的 persona 成为该 agent 的唯一 prompt 段落。注意它只压掉 prompt 文本，
-不压工具——工具是 wire 层的 schema，所以「没有工具」必须由 preset 不挂 `tool-*` 行来保证。
-
-**为什么没有工具**：用户的要求是「不要给任何额外的工具调用」。DSH 的联网搜索本身也是
-工具调用（`web_search`），因此也没有挂；preset 里只留 persona 和自动压缩。压缩不是工具，
-它只负责长对话的上下文管理，对应网页端自动处理上下文的行为。`/compact` 命令也没有挂——
-网页端没有这个命令。
-
-**宿主层工具怎么处理**：preset 里没有 `tool-*` 行，不代表 agent 的工具目录是空的。
-`tool-working-directory` 挂在 host 平面（Web 补丁没有禁用它），第三方 profile 插件还会
-注册 `create_skill`、`run-deck` 这类全局工具，它们都会出现在每个 agent 的目录里。这些
-工具不归 preset 管，只能从 preset 作用域限制。
-
-时机不能用「preset 挂载那一刻」：preset 声明是提前加载的，挂载时 `tools.schemas()` 可能
-还是空数组，按当时的名字限制等于没限制。0.7.1 试过在主 host 插件监听 `agent/created`，
-实测没有可靠覆盖到会话；0.7.2 改成 preset 子插件 `inject(['tools','loader'])`，等
-`loader.await()` 把宿主树结算完、全局工具都到齐后，在 **preset 作用域** 调
-`tools.restrict({ deny: 全部全局工具名 })`。preset 作用域的限制会被绑定该 preset 的
-所有 agent 继承；`restrict` 只摘继承的全局工具，不碰 preset 自己注册的工具（目前没有）。
-
-**日期怎么算**：`formatChatDate()` 用 `Intl.DateTimeFormat('zh-CN')` 的
-`formatToParts()` 自己拼 `年月日，星期`。中文 locale 的 `format()` 在日期与星期之间没有
-逗号，而官方那句提示词有；`formatToParts()` 还能在时区非法时退回本地日期。时区用进程
-时区：`systemPrompt.variable()` 的 provider 只拿得到组装上下文，拿不到请求的浏览器时区。
-这是已知限制，写进 README 了。
-
-**为什么必需的工作目录上下文去不掉**：`dsh-working-directory` 把它注册成 `required` 的
-运行时上下文，`suppressRuntimeContext()` 只抑制可选贡献，`required` 的仍然保留。这是宿主
-的安全/定位下限，不是本插件能改的；README 明确告诉用户聊天模式仍知道工作目录。
-
-**怎么验的**：除了 host/client 冒烟测试，还用一个隔离的 `DSH_HOME` 建了 `web` profile，
-把本插件装进去后 `--dump-config` 确认 `preset-chat` 行存在，再真实启动 Web 组合，
-确认没有 `entry did not activate` 和 `agent preset chat` 告警。preset 子插件的
-`@aeroscis/dsh-temptask/chat-preset` 自引用在 profile 的 node_modules 下能解析。
 
 ## 5. 官方语义核对与证据
 
@@ -462,7 +406,8 @@ border-box，主区因此正好 36，填满行的内容盒），以及宽栏那�
     - **种子与注册契约仍一致**：`check:seed-parity` 对着 `dsh-session@0.2.2-rc.1` 10 项全过，
       `check:registration` 对着 `dsh-client-modules@0.2.2-rc.1` 3 项全过。
 - **依赖的宿主能力**（缺失时逐项降级，**任何一种缺失都不会让插件加载失败**）：
-  `sessionController`（`create` / `cancel` / `openWorkspacePath`）、`workspaceRegistry`、`commands`、
+  `sessionController`（`create` / `cancel`）、`desktopFiles`（`canOpen` / `open`，0.2.3-alpha.3 前的宿主退回
+  `sessionController.openWorkspacePath`）、`workspaceRegistry`、`commands`、
   `webServer`；配置侧在 0.1.x 用 `settings` 命名空间、在 0.2.0-rc.1 起用 `configEditor`
   （两者都没有时退回 `<dataDir>/config.json`）；客户端用 `configForms`（0.2.0-rc.1）或
   `settingsScope`（0.1.x），插槽 `sidebar.panellist` / `main` / `shell.overlay` / `settings.section`
@@ -493,8 +438,8 @@ border-box，主区因此正好 36，填满行的内容盒），以及宽栏那�
 pnpm install
 pnpm typecheck     # host + client 两套 tsconfig，strict
 pnpm build         # src/ → lib/ + client/client.js
-pnpm check:pack    # 发布形态自检 7 项（入口/源码/脚本是否都被 files 覆盖）
-pnpm smoke         # 端到端/渲染冒烟测试（74 host + 59 client，不需要 DSH 进程）
+pnpm check:pack    # 发布形态自检 8 项（入口/源码/脚本是否都被 files 覆盖）
+pnpm smoke         # 端到端/渲染冒烟测试（74 host + 63 client，不需要 DSH 进程）
 pnpm check:registration  # 用宿主真实的 dsh-client-modules 与 SlotCore 校验注册契约与槽位声明（需要 DSH 桌面应用）
 pnpm check:seed-parity   # 用宿主真实的 buildForkSeed 逐字节校验种子构造（需要 DSH 桌面应用）
 pnpm check         # typecheck + build + check:pack + smoke + check:registration + check:seed-parity
@@ -513,7 +458,7 @@ pnpm check         # typecheck + build + check:pack + smoke + check:registration
 "目录/节点/记录三样同步清"、命令预览语义、`session/disposed → closed`、外部会话自动登记、
 同名消歧、路径穿越防护（伪造 `dirName=../` 的记录必须被拒绝且根目录外文件毫发无损）、
 记录损坏备份重建、启动对账丢弃幽灵记录、`autoCleanDays` 清理+归档会话、
-**缺 workspaceRegistry 时拒绝建任务并回滚目录**、**`/open-root` 走官方 `openWorkspacePath` 打开任务
+**缺 workspaceRegistry 时拒绝建任务并回滚目录**、**`/open-root` 走官方 `desktopFiles.open`（旧宿主 `openWorkspacePath`）打开任务
 根目录**、**宿主不能打开文件夹时能力位为 false 且接口如实返回原因**、
 **数据安全：在任务根目录里放未登记的目录/文件，`clean --all` 与 `autoCleanDays` 都不能碰它们**、
 两个 host 进程并发、服务全缺失时优雅降级；
@@ -535,7 +480,7 @@ pnpm check         # typecheck + build + check:pack + smoke + check:registration
 `carry=false` 走官方 `sessionController`（不碰种子）；两条降级链（读不到事件流 / 没有已完成回合）
 都必须**如实说明原因**且转正照常完成；命令通道先预览后执行、预览阶段目录不动）。
 
-`scripts/smoke-client.mjs`（**62 项**）按 DSH 的方式装载 `client/client.js`
+`scripts/smoke-client.mjs`（**63 项**）按 DSH 的方式装载 `client/client.js`
 （`window.__ModuleLoader__`），断言工厂**只** `require("react")`（任何对宿主包的 require 都会让这条桩
 直接失败）、注册了「那一行 + 兜底空面板 + 浮层×2 + 设置卡片」、
 **转正没有任何会话级槽位**（两个历史槽位都被钉成禁止项）、

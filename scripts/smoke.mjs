@@ -18,7 +18,6 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
 import plugin, * as entry from '../lib/index.js';
-import * as chatPreset from '../lib/chat-preset.js';
 import * as configModule from '../lib/config.js';
 import * as describeModule from '../lib/describe.js';
 import * as seedModule from '../lib/seed.js';
@@ -45,6 +44,8 @@ function newState(overrides = {}) {
   return {
     sessionCalls: [],
     liveSessions: new Set(),
+    /** 这些会话当前"正在跑一轮"（`sessionController.state().running`）——B1 用它造两种状态。 */
+    runningSessions: new Set(),
     sessionCwd: new Map(),
     titles: new Map(),
     attached: [],
@@ -193,6 +194,14 @@ function createStubContext(state) {
       state.canceled.push(request.sessionId);
       return { canceled: true };
     },
+    /**
+     * 0.3.x 的被动执行状态：Agent 活着时直接读 `agent.status`（不读盘）。
+     * 桩只复刻本插件用到的 `running`，并要求会话必须还在内存里（真实现对该 id 会 404）。
+     */
+    async state(request) {
+      if (!state.liveSessions.has(request.sessionId)) throw new Error('session not found');
+      return { running: state.runningSessions.has(request.sessionId), active: true };
+    },
     canOpenWorkspacePath() {
       return state.noOpenPath !== true;
     },
@@ -200,6 +209,26 @@ function createStubContext(state) {
       if (state.noOpenPath === true) throw new Error('宿主未接管文件管理器');
       // 复刻真实实现：它第一行就是 `signal.throwIfAborted()`。
       // 桩如果不校验这个，就抓不到"忘了传 signal"这类事故。
+      if (signal === undefined) {
+        throw new Error("Cannot read properties of undefined (reading 'throwIfAborted')");
+      }
+      signal.throwIfAborted();
+      state.opened.push(request.path);
+      return { opened: true };
+    },
+  };
+
+  /**
+   * 0.3.x 的桌面文件服务。默认提供（复刻当前宿主）；
+   * `state.legacyHost === true` 时整个服务不存在，用来覆盖退回旧接口的那条路。
+   */
+  const desktopFiles = {
+    canOpen() {
+      return state.noOpenPath !== true;
+    },
+    async open(request, signal) {
+      if (state.noOpenPath === true) throw new Error('宿主未接管文件管理器');
+      // 与旧接口同样的契约：真实现第一行就 `signal.throwIfAborted()`。
       if (signal === undefined) {
         throw new Error("Cannot read properties of undefined (reading 'throwIfAborted')");
       }
@@ -350,6 +379,8 @@ function createStubContext(state) {
     fiber: { entry: { id: 'dsh-temptask', options: { id: 'dsh-temptask', name: '@aeroscis/dsh-temptask' } } },
     get(name) {
       switch (name) {
+        case 'desktopFiles':
+          return state.legacyHost === true ? undefined : desktopFiles;
         case 'sessionController':
           return sessionController;
         case 'sessions':
@@ -514,6 +545,24 @@ try {
     assert.equal(afterCreate.pendingOpen.sessionId, first.sessionId);
     assert.equal(afterCreate.pendingOpen.taskId, first.task.id);
     assert.equal(afterCreate.tasks[0].workspacePresent, true);
+  });
+
+  /*
+   * B1 回归（0.3.0 语义变化）：会话由存储持有，回合结束后仍留在内存里（live=true），
+   * 所以「运行中」不能再用 live 当判据，必须看 sessionController.state().running。
+   */
+  state.runningSessions.add(first.sessionId);
+  const runningView = await call(routes, `${API}/state`);
+  state.runningSessions.delete(first.sessionId);
+  const idleView = await call(routes, `${API}/state`);
+  check('B1：/state 的「运行中」看会话是否真在跑，而不是看在不在内存里', () => {
+    const runningTask = runningView.tasks.find((task) => task.id === first.task.id);
+    assert.equal(runningTask.running, true, '回合进行中 → running=true');
+    assert.equal(runningTask.live, true);
+
+    const idleTask = idleView.tasks.find((task) => task.id === first.task.id);
+    assert.equal(idleTask.live, true, '0.3.x 的常态：会话回合结束后仍在内存里');
+    assert.equal(idleTask.running, false, '回合结束后不应再报运行中');
   });
 
   /* 3. 第二次创建：目录不冲突，各自有独立工作区 */
@@ -917,9 +966,9 @@ try {
     assert.deepEqual(keepState.archived, []);
   });
 
-  /* 24. 打开任务根目录（官方 openWorkspacePath）+ 宿主不支持时如实降级 */
+  /* 24. 打开任务根目录（0.3.x 的 desktopFiles，旧宿主退回 openWorkspacePath）+ 宿主不支持时如实降级 */
   const openOk = await call(routes, `${API}/open-root`, 'POST', {});
-  check('POST /open-root：用官方 openWorkspacePath 打开任务根目录', () => {
+  check('POST /open-root：用官方 desktopFiles.open 打开任务根目录', () => {
     assert.equal(openOk.ok, true);
     assert.equal(openOk.opened, true);
     assert.equal(openOk.path, rootDir);
@@ -932,9 +981,22 @@ try {
   const probe = createStubContext(probeState);
   plugin.apply(probe.ctx, { rootDir, dataDir: join(workspace, 'probe-data'), autoCleanDays: 0 });
   const probeResult = await call(probe.routes, `${API}/open-root`, 'POST', {});
-  check('调用 openWorkspacePath 必须带 AbortSignal（真实现会立刻 signal.throwIfAborted）', () => {
+  check('调用 desktopFiles.open 必须带 AbortSignal（真实现会立刻 signal.throwIfAborted）', () => {
     assert.equal(probeResult.opened, true);
     assert.deepEqual(probeState.opened, [rootDir]);
+  });
+
+  // 旧宿主（0.2.x）没有 desktopFiles，退回 sessionController.openWorkspacePath；
+  // 那条路也要能用，否则范围里保留 0.2.x 就是空话。
+  const legacyHostState = newState({ legacyHost: true });
+  const legacyHost = createStubContext(legacyHostState);
+  plugin.apply(legacyHost.ctx, { rootDir, dataDir: join(workspace, 'legacy-host-data'), autoCleanDays: 0 });
+  const legacyHostView = await call(legacyHost.routes, `${API}/state`);
+  const legacyHostResult = await call(legacyHost.routes, `${API}/open-root`, 'POST', {});
+  check('旧宿主（无 desktopFiles）：退回 sessionController.openWorkspacePath', () => {
+    assert.equal(legacyHostView.capabilities.canOpenPath, true);
+    assert.equal(legacyHostResult.opened, true);
+    assert.deepEqual(legacyHostState.opened, [rootDir]);
   });
 
   const noOpenState = newState({ noOpenPath: true });
@@ -1682,81 +1744,6 @@ try {
       assert.equal(promoted.ok, true, JSON.stringify(promoted));
       assert.ok(leaseState.observedLeases.length >= 1, '至少要读过一条来源会话');
       assert.deepEqual(leaseState.disposedLeases, leaseState.observedLeases, '读一条就该还一条');
-    });
-  }
-
-  /* ─── 「聊天」preset 的子插件：persona 与日期 ─── */
-  {
-    const date = chatPreset.formatChatDate(
-      new Date('2026-11-17T00:00:00+08:00'),
-      'Asia/Shanghai',
-    );
-    check('聊天 persona：日期按网页端中文格式渲染（带逗号和星期）', () => {
-      assert.equal(date, '2026年11月17日，星期二');
-    });
-
-    const registered = { sections: [], variables: [], suppressed: 0, restrictions: [], disposed: 0 };
-    const prompt = {
-      section(section) {
-        registered.sections.push(section);
-        return () => {};
-      },
-      variable(name, provider) {
-        registered.variables.push({ name, provider });
-        return () => {};
-      },
-      suppressRuntimeContext() {
-        registered.suppressed += 1;
-        return () => {};
-      },
-    };
-    const tools = {
-      schemas() {
-        return [{ name: 'create_skill' }, { name: 'working_directory' }];
-      },
-      restrict(filter) {
-        registered.restrictions.push(filter);
-        return () => {
-          registered.disposed += 1;
-        };
-      },
-    };
-    const loader = { await: () => Promise.resolve() };
-    const stub = {
-      tools,
-      get: (name) => {
-        if (name === 'systemPrompt') return prompt;
-        if (name === 'loader') return loader;
-        return undefined;
-      },
-      effect: (callback) => {
-        const disposer = callback();
-        return typeof disposer === 'function' ? disposer : () => {};
-      },
-    };
-    chatPreset.apply(stub);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    check('聊天 persona：只有一个 complete 段落，只注入当天日期、不写助手身份', () => {
-      assert.equal(registered.sections.length, 1);
-      const [persona] = registered.sections;
-      assert.equal(persona.complete, true);
-      assert.equal(persona.order, 0);
-      assert.match(persona.text, /^今天是\{\{temptask_chat_date\}\}。$/);
-      assert.ok(!persona.text.includes('DeepSeek'), '不能写死助手身份：聊天可能跑在别的 API 路由上');
-    });
-    check('聊天 persona：注册了日期变量，provider 每次组装都能给出当天日期', () => {
-      assert.equal(registered.variables.length, 1);
-      const [variable] = registered.variables;
-      assert.equal(variable.name, 'temptask_chat_date');
-      assert.match(variable.provider(), /^\d{4}年\d{1,2}月\d{1,2}日，星期[一二三四五六日]$/);
-    });
-    check('聊天 persona：抑制可选运行时上下文，且子插件声明依赖 prompt/tools/loader', () => {
-      assert.equal(registered.suppressed, 1);
-      assert.deepEqual(chatPreset.inject, ['systemPrompt', 'tools', 'loader']);
-    });
-    check('聊天模式：宿主 Loader 结算后，把全局工具从 preset 作用域一次摘掉', () => {
-      assert.deepEqual(registered.restrictions, [{ deny: ['create_skill', 'working_directory'] }]);
     });
   }
 
