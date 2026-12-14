@@ -4,6 +4,22 @@
 
 发布渠道：npm [`@aeroscis/dsh-temptask`](https://www.npmjs.com/package/@aeroscis/dsh-temptask) · 源码 <https://github.com/Aeroscis/dsh-temptask>
 
+## [0.8.1] — 2026-12-14
+
+### 兼容：DSH 0.3.0
+
+- **范围放宽到 0.3.x**：`engines.dsh` 与 peer 加 `^0.3.0-0`；`dsh-baseline.json` 推进到 0.3.0-rc.1。
+- **「打开根目录」换宿主接口**：优先 `ctx.desktopFiles.open({ path }, signal)`，
+  旧宿主退回 `sessionController.openWorkspacePath`（0.3.0 里旧方法已不存在）。
+- **「运行中」判据修正**：0.3.x 起会话由存储持有，回合结束后仍留在内存里，原来看
+  「会话还在不在内存里」的判据会让标签一直亮。现在唯一判据是
+  `sessionController.state().running`（宿主实现直接读 `agent.status`，不读盘）；
+  先用 `agents.get()` 判活，避免对空闲任务触发持久化读取。`live` 只保留给
+  「复用会话 / 删除前先取消」这些原语义。
+- **面板打开期间每 3 秒重读 `/state`**：原来只在打开时取一次快照，回合结束后标签停在旧快照上
+  （实测表现为「一直绿，切走工作区才消失」）。
+- 在 0.3.0-rc.1 上实测：建任务、打开根目录、停止、转正，以及任务行「运行中」的出现与消失。
+
 ## [0.8.0] — 2026-12-12
 
 ### 变更：撤掉本插件自带的「聊天」预设
