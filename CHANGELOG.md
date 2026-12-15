@@ -241,7 +241,7 @@
 - **版本门槛不用改**：宿主自己的 `evaluatePluginCompatibility`（`dsh-app-boot`）用
   `semver.satisfies(runtime, range, { includePrerelease: true })` 判定，`^0.2.0-rc.1`
   覆盖 `0.2.1-rc.2` / `0.2.1-rc.3` / `0.2.2-rc.1` / `0.2.2`，`0.3.0-rc.1` 才被拒。
-  `engines.dsh` 与 peer 范围**保持原样**。实测用的是宿主自己那个函数（见 `docs/DESIGN.md` §6）。
+  `engines.dsh` 与 peer 范围**保持原样**。实测用的是宿主自己那个函数。
 - **修掉一处一直存在的资源占用**：`sessionQuery.observeSession()` 返回的其实是**租约**，
   不是普通快照——`dsh-session-query` 的 `preparedLease()` 会先 `refs += 1`，冷会话因此被
   钉在 `SessionCorpus` 的 LRU 缓存里，只有调用 `[Symbol.dispose]()` 才会 `refs -= 1` 并按容量淘汰。
@@ -315,7 +315,7 @@
   `sessionQuery.observeSession`（默认投影仍给 `projections.values.agentPreset`）、
   `agentPresets.resolve/mount`、`agentDefaultModel.currentSelection`、`configEditor.edit`、
   `webServer.register`、`commands.register`，以及本插件占用的**六个客户端插槽**。
-- **校验方式**（见 `docs/DESIGN.md` §6）：0.2.1 把运行时打包进 `app.asar`，普通工具读不到，所以用
+- **校验方式**：0.2.1 把运行时打包进 `app.asar`，普通工具读不到，所以用
   `_asar/extract.mjs`（本地脚手架，内置最小 asar 读取器）解出需要的包，再让
   `check:seed-parity` / `check:registration` 指向它——当前对着 `dsh-session@0.2.1-rc.2`
   的真实 `buildForkSeed` 仍是 10 项逐字节一致。
@@ -388,14 +388,14 @@
 - **转正模态改成描边卡片分区**（要转正的任务 / 新目录名 / 目标父目录 / 两个勾选），
   区标题 13px/600/主色、说明 12px 三级灰——早先各节同色同字号，整面板糊成一片。
 - **文档拆分**：README 只留「装 / 用 / 数据在哪 / 排错 / 限制」（661 行 → 208 行）；
-  架构、设计取舍、官方语义核对、开发与发版清单搬到 `docs/DESIGN.md`；README 末尾那张
-  「dsh-temptask vs dsh-side-session」对比表**删除**（没人需要它，也不该出现在用户的第一屏）。
+  README 末尾那张「dsh-temptask vs dsh-side-session」对比表**删除**
+  （没人需要它，也不该出现在用户的第一屏）。
 
 ### 修复
 
 - **转正丢对话（用户实测复现）**：转正只拿任务记录里的**最后一条**会话造种子，而本插件每次
   `/temptask open` 都会在同一个任务目录里新开一条会话——"最后一条是空会话"的任务就会
-  **转正成功但历史没带过去**（`dsh-docs-official` 就是这样：最后一条 0KB、真对话在更早那条
+  **转正成功但历史没带过去**（`my-project` 就是这样：最后一条 0KB、真对话在更早那条
   146KB 的会话里）。现在按"新→旧"逐条试候选会话，用**第一条能造出「已完成前缀」的**，
   并把跳过了几条、实际用了哪条写进日志与结果（`sourceSessionId`）。
 - **新增排错级工具 `/temptask repair <工作区路径> [来源会话ID]`**（不是主线功能）：把某条
@@ -407,7 +407,7 @@
 ### 为什么不是"改一下工作区路径"
 
 `workspaceRegistry` 没有 `setPath`/`move`、会话 cwd 也没有任何官方改写入口，所以「搬家」只能编排成
-搬目录 + 换一条会话。完整的证据链与被否掉的方案见 `docs/DESIGN.md` §4。
+搬目录 + 换一条会话。
 
 ### 安全边界（都在冒烟测试里钉住）
 

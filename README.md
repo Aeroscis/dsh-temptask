@@ -61,7 +61,7 @@ dsh plugin --profile <profile> add /path/to/dsh-temptask
 `skipping profile bundle "@aeroscis/dsh-temptask"`。遇到这种情况，升级插件或升级 DSH 即可。
 
 想知道宿主换了之后本插件有没有受影响，跑 `npm run compat`：它比对宿主产物里真实的
-服务、方法与插槽声明，三态结论见 `docs/DESIGN.md` §6。
+服务、方法与插槽声明。
 
 ## 2. 怎么用
 
@@ -178,8 +178,8 @@ backend maintenance"）。所谓「带外维护」就是：DSH 关掉后你自�
 原样保留；其余字符（空格、中文、`~` 等）变成 `~` + 4 位大写十六进制（UTF-16 码元），最后套成 `--…--`。例：
 
 ```text
-C:\Users\Aeroscis\.dsh\dsh-temptask\2026-11-01-00-00-24
-→ --C-Users-Aeroscis-.dsh-dsh-temptask-2026-11-01-00-00-24--
+C:\Users\you\.dsh\dsh-temptask\2026-11-01-00-00-24
+→ --C-Users-you-.dsh-dsh-temptask-2026-11-01-00-00-24--
 ```
 
 超过 251 字符会截断（这一步有损），超长路径就按前缀去 `sessions` 下找。日志文件名里的 `v4` 是当前格式号，
@@ -227,7 +227,7 @@ C:\Users\Aeroscis\.dsh\dsh-temptask\2026-11-01-00-00-24
 - 标题含空格要加引号：`/temptask open "修复登录 bug"`。
 - `clean` / `promote` 都是"先打印将要做什么，加 `--yes` 才动手"。
 - `promote` 不带 `--name` 时沿用原目录名；`--no-history` = 不把对话带过去（仍会在新家开一条空会话）。
-- 例：`/temptask promote "修复登录 bug" --dir "D:\Flora\ProgramProjects" --name login-fix --yes`
+- 例：`/temptask promote "修复登录 bug" --dir "D:\work" --name login-fix --yes`
 
 ## 5. 配置
 
@@ -275,12 +275,7 @@ C:\Users\Aeroscis\.dsh\dsh-temptask\2026-11-01-00-00-24
 - **多个 profile 同时运行**时共用一份 `tasks.json`：写入前会在锁内重读磁盘、按 id 合并，
   极端情况下仍有亚毫秒级的覆盖窗口。
 
-## 8. 给维护者
-
-实现细节、为什么这样设计、逐条核对过哪些官方语义、被否掉的方案、测试与发版流程，都在
-[`docs/DESIGN.md`](docs/DESIGN.md)。
-
-## 9. 分支与发版
+## 8. 分支与发版
 
 日常开发在 `develop` 分支进行，不直接向 `main` 提交。
 
