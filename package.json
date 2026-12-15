@@ -24,7 +24,6 @@
     "tsconfig.client.json",
     "README.md",
     "CHANGELOG.md",
-    "docs",
     "LICENSE"
   ],
   "keywords": [
