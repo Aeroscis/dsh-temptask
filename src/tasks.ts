@@ -16,7 +16,7 @@ import { basename, isAbsolute, resolve } from 'node:path';
 
 import { describeSession, type SessionDescription, type TaskDescription } from './describe.js';
 import { isInsideRoot, normalizeRoot, resolveTaskPath, taskDirName, uniqueDirName } from './paths.js';
-import { promoteTask, replayHistoryIntoWorkspace } from './promote.js';
+import { promoteTask, replayHistoriesIntoWorkspace } from './promote.js';
 import {
   attachSessionToWorkspace,
   cancelSession,
@@ -666,7 +666,7 @@ export class TemptaskManager {
       );
     }
 
-    const outcome = await replayHistoryIntoWorkspace(
+    const outcome = await replayHistoriesIntoWorkspace(
       { ctx, log: this.deps.log },
       orphaned.map((header) => header.id),
       workspace.path,
@@ -676,18 +676,25 @@ export class TemptaskManager {
     const result: RepairResult = {
       workspaceId: workspace.id,
       workspacePath: workspace.path,
-      carried: outcome.carried,
+      carried: outcome.carried.length > 0,
+      sessionsCarried: outcome.carried,
       candidates: orphaned.length,
     };
-    if (outcome.sessionId !== undefined) result.sessionId = outcome.sessionId;
-    if (outcome.sourceSessionId !== undefined) result.sourceSessionId = outcome.sourceSessionId;
-    if (outcome.sourceTitle !== undefined) result.sourceTitle = outcome.sourceTitle;
+    const primary = outcome.carried[0];
+    if (primary !== undefined) {
+      result.sessionId = primary.sessionId;
+      result.sourceSessionId = primary.sourceSessionId;
+      if (primary.sourceTitle !== undefined) result.sourceTitle = primary.sourceTitle;
+    } else if (outcome.plainSessionId !== undefined) {
+      result.sessionId = outcome.plainSessionId;
+    }
     if (outcome.reason !== undefined) result.reason = outcome.reason;
 
     this.deps.log(
       'info',
-      `repaired ${workspace.path} ← ${outcome.sourceSessionId ?? '-'} ` +
-        `(carried: ${String(outcome.carried)}, orphans: ${orphaned.length})`,
+      `repaired ${workspace.path} ← ${
+        outcome.carried.map((row) => `${row.sourceSessionId}→${row.sessionId}`).join(',') || '-'
+      } (carried: ${outcome.carried.length}, orphans: ${orphaned.length})`,
     );
     return { ok: true, ...result };
   }

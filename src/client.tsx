@@ -198,12 +198,12 @@ const ZH: Record<string, string> = {
   promoteBrowseFailed: '打开目录选择器失败',
   promoteCarry: '把对话带过去',
   promoteCarryHint:
-    '用官方 fork 种子把已完成的一轮对话复刻进新工作区的会话；旧会话按现有策略归档。',
+    '用官方 fork 种子把每个有已完成回合的旧对话逐条复刻进新工作区的会话（空会话跳过）；旧会话按现有策略归档。',
   promoteOpen: '完成后打开新会话',
   promoteSubmit: '转正',
   promoteConfirmTitle: '确认转正',
   promoteConfirmBody: '目录会被搬到新位置（不可自动撤销）：',
-  promoteConfirmCarry: '会尝试把对话复刻到新会话',
+  promoteConfirmCarry: '会尝试把所有有内容的对话逐条复刻到新会话',
   promoteConfirmNoCarry: '不带对话：只有目录搬走',
   promoteConfirm: '确认转正',
   promoteBack: '返回修改',
@@ -318,12 +318,12 @@ const EN: Record<string, string> = {
   promoteBrowseFailed: 'Could not open the directory picker',
   promoteCarry: 'Carry the conversation over',
   promoteCarryHint:
-    'Uses the official fork seed to copy the finished conversation into the new workspace session; the old session is archived by the current policy.',
+    'Uses the official fork seed to copy every finished conversation into its own new workspace session (empty sessions are skipped); the old sessions are archived by the current policy.',
   promoteOpen: 'Open the new session when done',
   promoteSubmit: 'Promote',
   promoteConfirmTitle: 'Confirm promotion',
   promoteConfirmBody: 'The directory is moved to the new location (it cannot be undone automatically):',
-  promoteConfirmCarry: 'The conversation will be copied into the new session',
+  promoteConfirmCarry: 'Every conversation with content will be copied into its own new session',
   promoteConfirmNoCarry: 'No conversation: only the directory moves',
   promoteConfirm: 'Promote now',
   promoteBack: 'Back',
@@ -340,7 +340,7 @@ const EN: Record<string, string> = {
   promoteCanceled: 'Running turns canceled',
   promoteCopied: 'Cross-volume: the directory was copied and the old one removed',
   promoteOpenHint:
-    'The new session sits under the new node; expand that node in the sidebar if it did not switch automatically.',
+    'The new sessions sit under the new node; expand that node in the sidebar if it did not switch automatically.',
   promoteNeedName: 'Enter a directory name',
   promoteNeedParent: 'Enter a destination parent folder',
   promoteLiveHint: 'This task is running: promotion cancels its current turn first.',
@@ -2460,6 +2460,8 @@ function PromotePanel(props: PromotePanelProps): React.ReactElement {
   };
 
   if (step === 'done' && result !== null) {
+    const carriedCount =
+      result.sessionsCarried?.length ?? (result.sessionId === undefined ? 0 : 1);
     return (
       <ModalShell
         closeLabel={runtime.t('close')}
@@ -2482,7 +2484,11 @@ function PromotePanel(props: PromotePanelProps): React.ReactElement {
           <span className="__tt_val">{result.workspaceId}</span>
           <span className="__tt_key">{runtime.t('promoteHistory')}</span>
           <span className="__tt_val">
-            {result.historyCarried ? runtime.t('promoteHistoryYes') : runtime.t('promoteHistoryNo')}
+            {result.historyCarried
+              ? `${runtime.t('promoteHistoryYes')}${
+                  carriedCount > 0 ? `（${carriedCount} ${runtime.t('promoteSessions')}）` : ''
+                }`
+              : runtime.t('promoteHistoryNo')}
             {result.historyReason !== undefined && result.historyReason.length > 0
               ? `（${result.historyReason}）`
               : ''}

@@ -208,6 +208,8 @@ export interface RepairResult {
   /** 那条会话的标题（有的话）——让用户确认"补回来的是不是那段对话"。 */
   sourceTitle?: string;
   carried: boolean;
+  /** 本次复刻成功的全部会话（0.8.2 起；一条来源对应一条新会话）。 */
+  sessionsCarried?: CarriedSession[];
   /** 找到的孤儿会话条数（含被跳过的空会话）。 */
   candidates: number;
   /** 降级/失败原因。 */
@@ -230,10 +232,20 @@ export interface PromoteRequest {
   name: string;
   /** 目标父目录（绝对路径；不存在会被拒绝，不会替你造盘符目录）。 */
   parentDir: string;
-  /** 是否用官方 fork 的 seed 机制把旧对话复刻进新工作区的会话（默认 true）。 */
+  /** 是否用官方 fork 的 seed 机制把所有有内容的旧对话逐条复刻进新工作区的会话（默认 true）。 */
   carry: boolean;
   /** 转正完成后是否请求前端打开新会话（默认 true）。 */
   open: boolean;
+}
+
+/** 一条被复刻成新会话的旧对话（转正 / 修复结果里的明细）。 */
+export interface CarriedSession {
+  /** 新会话 id（cwd 已是目标工作区）。 */
+  sessionId: string;
+  /** 作为种子来源的旧会话 id。 */
+  sourceSessionId: string;
+  /** 来源会话的标题（有的话）。 */
+  sourceTitle?: string;
 }
 
 /**
@@ -251,9 +263,11 @@ export interface PromoteResult {
   to: string;
   /** 新工作区（正式节点）ID。 */
   workspaceId: string;
-  /** 新工作区下那条会话；创建失败时为 undefined。 */
+  /** 新工作区下的主会话（多条复刻时取第一条，通常是最近的一条）；创建失败时为 undefined。 */
   sessionId?: string;
   historyCarried: boolean;
+  /** 每个被复刻的旧对话与其新会话的对应关系（0.8.2 起；空会话不在这里）。 */
+  sessionsCarried?: CarriedSession[];
   historyReason?: string;
   sessionsArchived: number;
   sessionsCanceled: number;

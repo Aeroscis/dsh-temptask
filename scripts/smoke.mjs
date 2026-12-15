@@ -1396,6 +1396,9 @@ try {
   check('转正成功：用官方 fork 种子把对话复刻进新 cwd 下的新会话', () => {
     assert.equal(prState.agentCreates.length, promotesBefore + 1, '应当恰好建一条会话');
     assert.equal(promoted.historyCarried, true);
+    assert.equal(promoted.sessionsCarried?.length, 1, '结果里应带上复刻明细');
+    assert.equal(promoted.sessionsCarried[0].sessionId, seeded.sessionId);
+    assert.equal(promoted.sessionsCarried[0].sourceSessionId, first.sessionId);
     assert.equal(seeded.sessionId, promoted.sessionId);
     assert.equal(seeded.meta.cwd, promotedPath, '新会话的 cwd 必须是新家（不是旧路径）');
     assert.equal(seeded.meta.parentSession, first.sessionId, '父会话指回旧的，留下血缘');
@@ -1512,6 +1515,115 @@ try {
     assert.equal(afterCmd.tasks.length, 0, '命令转正后任务记录同样被移除');
   });
 
+  }
+
+  /* ─────────────── 转正：任务名下有多条对话时逐条复刻（0.8.2 回归） ─────────────── */
+  {
+    const multiState = newState();
+    const multi = createStubContext(multiState);
+    plugin.apply(multi.ctx, {
+      rootDir: join(workspace, 'multi-root'),
+      dataDir: join(workspace, 'multi-data'),
+      autoCleanDays: 0,
+    });
+
+    const eventsOf = (label) => [
+      {
+        type: 'user/message',
+        seq: 0,
+        time: 1,
+        data: { content: [{ type: 'text', text: label }] },
+      },
+      { type: 'turn/start', seq: 1, time: 2, data: { turn: 't1' } },
+      { type: 'turn/end', seq: 2, time: 3, data: { turn: 't1' } },
+    ];
+
+    // 同一个任务目录里先后开三条会话（本插件每次 /open 都会新开一条）：
+    // A、B 各有一轮已完成对话；C 是空会话且最新（账目顺序 C → B → A）。
+    const created = await call(multi.routes, `${API}/create`, 'POST', {});
+    const taskId = created.task.id;
+    const sessionA = created.sessionId;
+    multiState.sessionEvents.set(sessionA, eventsOf('第一条对话'));
+    multiState.sessionTitles.set(sessionA, '第一条对话标题');
+    multiState.sessionPresets.set(sessionA, 'preset-a');
+    disposeSession(multi, multiState, sessionA);
+
+    const openedB = await call(multi.routes, `${API}/open`, 'POST', { id: taskId });
+    const sessionB = openedB.sessionId;
+    multiState.sessionEvents.set(sessionB, eventsOf('第二条对话'));
+    multiState.sessionTitles.set(sessionB, '第二条对话标题');
+    multiState.sessionPresets.set(sessionB, 'preset-b');
+    disposeSession(multi, multiState, sessionB);
+
+    const openedC = await call(multi.routes, `${API}/open`, 'POST', { id: taskId });
+    const sessionC = openedC.sessionId;
+    disposeSession(multi, multiState, sessionC);
+
+    const before = multiState.agentCreates.length;
+    await mkdir(join(workspace, 'multi-formal'), { recursive: true });
+    const multiFormalReal = await realpath(join(workspace, 'multi-formal'));
+    const promoted = await call(multi.routes, `${API}/promote`, 'POST', {
+      id: taskId,
+      name: 'all-talks',
+      parentDir: join(workspace, 'multi-formal'),
+      carry: true,
+      open: false,
+      confirm: true,
+    });
+    const newPath = join(multiFormalReal, 'all-talks');
+    check('转正：任务名下两条有内容的对话都逐条复刻，只跳过空会话（不再只带一条）', () => {
+      assert.equal(promoted.ok, true, JSON.stringify(promoted));
+      assert.equal(promoted.historyCarried, true);
+      assert.equal(
+        multiState.agentCreates.length,
+        before + 2,
+        '两条有内容的对话各建一条新会话，空会话不建',
+      );
+      const carried = promoted.sessionsCarried ?? [];
+      assert.equal(carried.length, 2);
+      assert.deepEqual(
+        carried.map((row) => row.sourceSessionId),
+        [sessionB, sessionA],
+        '按工作区账目顺序（新→旧）复刻，且两条都在',
+      );
+      assert.deepEqual(
+        carried.map((row) => row.sourceTitle),
+        ['第二条对话标题', '第一条对话标题'],
+      );
+      const createdSeeds = multiState.agentCreates.slice(before);
+      assert.deepEqual(
+        createdSeeds.map((row) => row.meta.parentSession),
+        [sessionB, sessionA],
+      );
+      assert.deepEqual(
+        createdSeeds.map((row) => row.meta.cwd),
+        [newPath, newPath],
+        '两条复刻会话的 cwd 都是新家',
+      );
+      assert.deepEqual(
+        createdSeeds.map((row) => row.meta.agentPreset),
+        ['preset-b', 'preset-a'],
+        '各自沿用来源会话的预设',
+      );
+      assert.equal(promoted.sessionId, carried[0].sessionId, '主会话取第一条复刻结果（最近那条对话）');
+      const attached = multiState.attached
+        .filter((row) => row.workspaceId === promoted.workspaceId)
+        .map((row) => row.sessionId);
+      assert.deepEqual(
+        attached.sort(),
+        carried.map((row) => row.sessionId).sort(),
+        '两条新会话都挂进了新工作区',
+      );
+      assert.deepEqual(
+        multiState.archived,
+        [sessionC, sessionB, sessionA],
+        '旧会话全部归档（含没有可继承内容的空会话）',
+      );
+      assert.ok(
+        String(promoted.historyReason ?? '').includes('跳过 1 条'),
+        `应说明空会话被跳过：${promoted.historyReason}`,
+      );
+    });
   }
 
   /* ─────────────── 转正候选：会话标题 / 首条消息摘要（"认不出是哪个对话"的解法） ─────────────── */

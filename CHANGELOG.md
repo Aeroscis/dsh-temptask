@@ -4,6 +4,19 @@
 
 发布渠道：npm [`@aeroscis/dsh-temptask`](https://www.npmjs.com/package/@aeroscis/dsh-temptask) · 源码 <https://github.com/Aeroscis/dsh-temptask>
 
+## [0.8.2] — 2026-12-16
+
+### 修复
+
+- **转正只带一条对话，其余对话丢失（只归档）**：一个临时任务名下先后开过多条会话时
+  （每个 `/temptask open` 都会新开一条），旧实现 `carryHistory` 按新→旧找到**第一条**能造出
+  fork 种子的会话就 `break`，其余会话只归档，转正后的正式工作区里少对话。
+  现在改成逐条复刻：每条有已完成回合的旧会话各自建一条新会话并挂进新工作区（各自沿用来源会话的
+  预设与标题），没有完整回合的空会话跳过。`PromoteResult` 新增 `sessionsCarried` 明细，
+  `historyReason` 会说明跳过了几条；`/temptask repair` 同样逐条复刻孤儿会话
+  （给了来源会话 ID 时只复刻那一条）。
+- 界面与文档同步：勾选「把对话带过去」的说明改为「所有有内容的对话逐条复刻」，结果卡显示带上了几条会话。
+
 ## [0.8.1] — 2026-12-14
 
 ### 兼容：DSH 0.3.0
