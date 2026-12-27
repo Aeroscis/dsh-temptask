@@ -60,6 +60,20 @@ const BASELINE_FILE = path.join(REPO_ROOT, 'dsh-baseline.json')
 const normalize = (value) => value.replaceAll('\\', '/').replace(/^\.\//, '')
 
 /**
+ * 运行时在归档或解包目录里的前缀。旧版桌面端把运行时直接放在根目录，前缀为空；
+ * 0.4 起打包成 `dsh/node_modules/@deepseek-ai/...`，前缀是 `dsh/`。
+ * 以 dsh-app-boot 的 package.json 实际位置为准，后续读取都改成相对运行时的逻辑路径。
+ */
+function runtimeRootOf(indices) {
+  let found
+  for (const name of indices) {
+    const match = /^(.*?)node_modules\/@deepseek-ai\/dsh-app-boot\/package\.json$/.exec(normalize(name))
+    if (match !== null && (found === undefined || match[1].length > found.length)) found = match[1]
+  }
+  return found ?? ''
+}
+
+/**
  * app.asar 是 Electron 归档格式：头部 8 字节，随后是一段 pickle 包裹的 JSON 目录，
  * 文件内容按 offset 排在 4 字节对齐之后的位置。这里只读目录和按需读文件。
  */
@@ -85,14 +99,18 @@ function openAsar(asarPath) {
   }
   walk(directory, '')
 
+  const runtimeRoot = runtimeRootOf(index.keys())
+  const logical = [...index.keys()]
+    .filter((name) => name.startsWith(runtimeRoot))
+    .map((name) => name.slice(runtimeRoot.length))
   return {
     kind: 'asar',
     path: asarPath,
     describe: asarPath,
-    indices: [...index.keys()],
-    has: (relative) => index.has(normalize(relative)),
+    indices: logical,
+    has: (relative) => index.has(runtimeRoot + normalize(relative)),
     read(relative) {
-      const entry = index.get(normalize(relative))
+      const entry = index.get(runtimeRoot + normalize(relative))
       if (entry === undefined) return undefined
       const buffer = Buffer.alloc(entry.size)
       fs.readSync(fd, buffer, 0, entry.size, baseOffset + entry.offset)
@@ -120,7 +138,9 @@ function openDirectory(rootPath) {
   }
   walk('')
 
-  const set = new Set(files.map(normalize))
+  const normalized = files.map(normalize)
+  const runtimeRoot = runtimeRootOf(normalized)
+  const set = new Set(normalized.filter((name) => name.startsWith(runtimeRoot)).map((name) => name.slice(runtimeRoot.length)))
   return {
     kind: 'directory',
     path: rootPath,
@@ -129,7 +149,7 @@ function openDirectory(rootPath) {
     has: (relative) => set.has(normalize(relative)),
     read(relative) {
       try {
-        return fs.readFileSync(path.join(rootPath, relative), 'utf8')
+        return fs.readFileSync(path.join(rootPath, runtimeRoot + normalize(relative)), 'utf8')
       } catch {
         return undefined
       }
@@ -165,14 +185,29 @@ function openHost() {
     }
   }
 
-  const fallbacks = [
+  const fallbacks = []
+  // 正在运行的桌面端（或由它启动的进程）指向的宿主优先于猜测的安装路径。
+  if (process.env.DSH_NODE_EXECUTABLE !== undefined) {
+    fallbacks.push(
+      path.join(path.dirname(process.env.DSH_NODE_EXECUTABLE), 'resources', 'app.asar'),
+      path.join(path.dirname(process.env.DSH_NODE_EXECUTABLE), 'resources', 'app'),
+    )
+  }
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local')
+    fallbacks.push(
+      path.join(localAppData, 'Programs', 'DeepSeek Harness', 'resources', 'app.asar'),
+      path.join(localAppData, 'Programs', 'DeepSeek Harness', 'resources', 'app'),
+    )
+  }
+  fallbacks.push(
     path.join(path.dirname(process.execPath), 'resources', 'app.asar'),
     path.join(path.dirname(process.execPath), 'resources', 'app'),
     'C:/Program Files/DSH NEXT/resources/app.asar',
     'C:/Program Files/DSH NEXT/resources/app',
     'C:/Program Files/DSH Desktop/resources/app.asar',
     'C:/Program Files/DSH Desktop/resources/app',
-  ]
+  )
   for (const candidate of fallbacks) {
     const opened = openCandidate(candidate)
     if (opened !== undefined) return opened

@@ -23,9 +23,10 @@
           "create",
           "delete",
           "resolveByPath",
-          "archiveSession"
+          "archiveSession",
+          "environments"
         ],
-        "why": "读取临时任务节点、建正式工作区、把旧会话归档"
+        "why": "读取临时任务节点、建正式工作区、把旧会话归档（0.4 归档活动会话带 stopActivity: true）；0.4 的主目录从 environments.mainDirectory(defaultEnvironmentId) 读，旧宿主退回 entity.path"
       },
       {
         "name": "sessionController",
@@ -35,7 +36,7 @@
           "fork",
           "state"
         ],
-        "why": "开临时任务会话、取消、转正时 fork 历史；`state().running` 是「运行中」的唯一判据（0.3.x 起会话回合结束后仍留在内存里，不能再用 sessions.get 当运行判据）"
+        "why": "开临时任务会话、取消、转正时 fork 历史；0.4 用 create({workspaceId}) 在目标工作区主目录建会话并挂账（与 cwd 互斥），旧宿主走 create({cwd})+attach；`state().running` 是「运行中」的唯一判据（0.3.x 起会话回合结束后仍留在内存里，不能再用 sessions.get 当运行判据）"
       },
       {
         "name": "desktopFiles",
@@ -56,9 +57,17 @@
       {
         "name": "agents",
         "members": [
+          "create",
+          "createFromData"
+        ],
+        "why": "转正时按 fork 种子在新 cwd 下重建会话；0.4 的 agents.create 只接受空会话，带种子的会话改走 sessionData.create → agents.createFromData（旧宿主仍走 agents.create({seed})）"
+      },
+      {
+        "name": "sessionData",
+        "members": [
           "create"
         ],
-        "why": "转正时按 fork 种子在新 cwd 下重建会话"
+        "why": "0.4 转正/修复复刻历史：sessionData.create(sessionId, meta, { seed, inheritedEventCount }) 造可写会话数据，再交给 agents.createFromData 启动（旧宿主没有这个服务，走 agents.create({seed})）"
       },
       {
         "name": "sessionQuery",
@@ -95,7 +104,8 @@
       "dsh-session-store",
       "dsh-workspace",
       "dsh-api-session-controller",
-      "dsh-api-workspace-files"
+      "dsh-api-workspace-files",
+      "dsh-session-data"
     ],
     "providerPackages": [
       "dsh-host-webserver",
@@ -105,6 +115,7 @@
       "dsh-session-store",
       "dsh-api-workspace-files",
       "dsh-agent",
+      "dsh-session-data",
       "dsh-session-query",
       "dsh-agent-preset-registry",
       "dsh-agent-default-model",
@@ -142,7 +153,7 @@
         "members": [
           "register"
         ],
-        "why": "0.7.3 起工作区节点右键菜单的「转正…」（target: workspace，order 250）。可选服务：宿主没有它时该入口不存在，转正退回会话行菜单"
+        "why": "0.7.3 起工作区节点右键菜单的「转正…」（target: workspace，order 250；0.4 起贡献必须带 id）。可选服务：宿主没有它时该入口不存在，转正退回会话行菜单"
       }
     ],
     "slots": [

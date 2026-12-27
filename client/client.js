@@ -65,7 +65,7 @@ window.__ModuleLoader__.load({
     /**
      * 客户端半边的版本 —— **构建期注入，不要手写**。
      *
-     * `0.8.1` 是 `scripts/build-client.mjs` 的替换点：包装 ModuleLoader
+     * `0.8.2` 是 `scripts/build-client.mjs` 的替换点：包装 ModuleLoader
      * 包时换成当时的 `package.json` 的 `version`，找不到占位符就直接构建失败。浏览器里
      * 读不到 `package.json`，所以这一半只能在构建期定版。
      *
@@ -76,7 +76,7 @@ window.__ModuleLoader__.load({
      * 历史：0.4.0 忘了改这里的字面量，发布出去的包里 host 报 `0.4.0`、界面报 `0.3.3`，
      * 设置卡片与 `?` 气泡一直挂着"两半版本不一致"的告警。改成注入后不可能再漂移。
      */
-    const CLIENT_VERSION = '0.8.1';
+    const CLIENT_VERSION = '0.8.2';
     /**
      * `?` 气泡的"鼠标离开后自动收起"延迟（毫秒）。
      * 取值依据：450ms 是「不误收」与「不显得拖沓」之间的取值（600ms 偏慢）。
@@ -167,12 +167,12 @@ window.__ModuleLoader__.load({
         promoteBrowse: '浏览…',
         promoteBrowseFailed: '打开目录选择器失败',
         promoteCarry: '把对话带过去',
-        promoteCarryHint: '用官方 fork 种子把已完成的一轮对话复刻进新工作区的会话；旧会话按现有策略归档。',
+        promoteCarryHint: '用官方 fork 种子把每个有已完成回合的旧对话逐条复刻进新工作区的会话（空会话跳过）；旧会话按现有策略归档。',
         promoteOpen: '完成后打开新会话',
         promoteSubmit: '转正',
         promoteConfirmTitle: '确认转正',
         promoteConfirmBody: '目录会被搬到新位置（不可自动撤销）：',
-        promoteConfirmCarry: '会尝试把对话复刻到新会话',
+        promoteConfirmCarry: '会尝试把所有有内容的对话逐条复刻到新会话',
         promoteConfirmNoCarry: '不带对话：只有目录搬走',
         promoteConfirm: '确认转正',
         promoteBack: '返回修改',
@@ -278,12 +278,12 @@ window.__ModuleLoader__.load({
         promoteBrowse: 'Browse…',
         promoteBrowseFailed: 'Could not open the directory picker',
         promoteCarry: 'Carry the conversation over',
-        promoteCarryHint: 'Uses the official fork seed to copy the finished conversation into the new workspace session; the old session is archived by the current policy.',
+        promoteCarryHint: 'Uses the official fork seed to copy every finished conversation into its own new workspace session (empty sessions are skipped); the old sessions are archived by the current policy.',
         promoteOpen: 'Open the new session when done',
         promoteSubmit: 'Promote',
         promoteConfirmTitle: 'Confirm promotion',
         promoteConfirmBody: 'The directory is moved to the new location (it cannot be undone automatically):',
-        promoteConfirmCarry: 'The conversation will be copied into the new session',
+        promoteConfirmCarry: 'Every conversation with content will be copied into its own new session',
         promoteConfirmNoCarry: 'No conversation: only the directory moves',
         promoteConfirm: 'Promote now',
         promoteBack: 'Back',
@@ -299,7 +299,7 @@ window.__ModuleLoader__.load({
         promoteArchived: 'Sessions archived',
         promoteCanceled: 'Running turns canceled',
         promoteCopied: 'Cross-volume: the directory was copied and the old one removed',
-        promoteOpenHint: 'The new session sits under the new node; expand that node in the sidebar if it did not switch automatically.',
+        promoteOpenHint: 'The new sessions sit under the new node; expand that node in the sidebar if it did not switch automatically.',
         promoteNeedName: 'Enter a directory name',
         promoteNeedParent: 'Enter a destination parent folder',
         promoteLiveHint: 'This task is running: promotion cancels its current turn first.',
@@ -1510,11 +1510,13 @@ window.__ModuleLoader__.load({
     /**
      * 解析官方目录选择器。
      *
-     * 服务名：0.2.0-rc.x 的每个 Remote namespace 就是一个独立服务 `remote.directoryPicker`
-     * （官方 api-gateway 的 `remoteServiceKey`），再兜一层 `ctx.get('remote').directoryPicker`。
+     * 服务名：每个 Remote namespace 就是一个独立 cordis 服务；0.4 起 Cordis 关联服务键名用 `:`
+     * （`remote:directoryPicker`，官方插件 inject 的也是它），旧宿主上是 `remote.directoryPicker`。
+     * 先取新键，再兜旧键，最后再兜一层 `ctx.get('remote').directoryPicker`（老版本属性面）。
      */
     function createDirectoryPicker(ctx) {
-        const namespaceOf = () => ctx.get('remote.directoryPicker') ??
+        const namespaceOf = () => ctx.get('remote:directoryPicker') ??
+            ctx.get('remote.directoryPicker') ??
             ctx.get('remote')?.directoryPicker;
         return {
             available: () => desktopDirectoryPick() !== undefined || typeof namespaceOf()?.pick === 'function',
@@ -1741,6 +1743,7 @@ window.__ModuleLoader__.load({
             props.onDone?.(response);
         };
         if (step === 'done' && result !== null) {
+            const carriedCount = result.sessionsCarried?.length ?? (result.sessionId === undefined ? 0 : 1);
             return (React.createElement(ModalShell, { closeLabel: runtime.t('close'), dataAttrs: { 'data-tt-promote-state': 'done' }, title: `✅ ${runtime.t('promoteDoneTitle')}`, busy: busy, onClose: props.onClose, footer: React.createElement("button", { type: "button", className: "__tt_btn __tt_btnPrimary", onClick: props.onClose }, runtime.t('ok')) },
                 React.createElement("div", { className: "__tt_kv" },
                     React.createElement("span", { className: "__tt_key" }, runtime.t('promoteFrom')),
@@ -1751,7 +1754,9 @@ window.__ModuleLoader__.load({
                     React.createElement("span", { className: "__tt_val" }, result.workspaceId),
                     React.createElement("span", { className: "__tt_key" }, runtime.t('promoteHistory')),
                     React.createElement("span", { className: "__tt_val" },
-                        result.historyCarried ? runtime.t('promoteHistoryYes') : runtime.t('promoteHistoryNo'),
+                        result.historyCarried
+                            ? `${runtime.t('promoteHistoryYes')}${carriedCount > 0 ? `（${carriedCount} ${runtime.t('promoteSessions')}）` : ''}`
+                            : runtime.t('promoteHistoryNo'),
                         result.historyReason !== undefined && result.historyReason.length > 0
                             ? `（${result.historyReason}）`
                             : ''),
@@ -2168,6 +2173,7 @@ window.__ModuleLoader__.load({
                 host.effect(() => {
                     const disposeIcon = slots.register({ name: 'contextMenu.icon', key: `${NS}.workspace-promote` }, () => React.createElement(ICONS.heart, { size: 16 }));
                     const disposeItem = menus.register({
+                        id: `${NS}.workspace-promote`,
                         target: 'workspace',
                         order: 250,
                         resolve: (value) => {

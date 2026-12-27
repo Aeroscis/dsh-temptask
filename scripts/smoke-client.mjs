@@ -1469,6 +1469,10 @@ check('工作区右键菜单：resolve 按 workspaceId 反查任务，本插件�
   plugin.apply(host.ctx);
   assert.equal(contributions.length, 1, 'contextMenus 服务可用时应当注册一条 workspace 贡献');
   const contribution = contributions[0];
+  assert.ok(
+    typeof contribution.id === 'string' && contribution.id.startsWith('dsh-temptask.'),
+    '0.4 的 contextMenus 贡献要求 id（按 target 唯一），并带包命名空间避免撞官方贡献',
+  );
   assert.equal(contribution.target, 'workspace');
   assert.equal(contribution.order, 250, 'order 250：rename(100) 之后、delete(300) 之前，危险动作垫底');
 
@@ -1528,6 +1532,7 @@ check('回归：contextMenus 晚于 apply 就绪时也要注册（0.7.3 首版�
   };
   pending.callback(readyCtx);
   assert.equal(contributions.length, 1, '服务就绪后必须补上注册');
+  assert.ok(typeof contributions[0].id === 'string' && contributions[0].id.length > 0);
   assert.equal(contributions[0].target, 'workspace');
 });
 
@@ -1546,10 +1551,25 @@ await checkAsync(
   async () => {
     const ctxOf = (services) => ({ get: (name) => services[name] });
     const envelope = internals.createDirectoryPicker(
-      ctxOf({ 'remote.directoryPicker': { pick: async () => ({ ok: true, value: 'D:\\picked' }) } }),
+      ctxOf({ 'remote:directoryPicker': { pick: async () => ({ ok: true, value: 'D:\\picked' }) } }),
     );
     assert.equal(envelope.available(), true, '命名空间存在时按钮才该出现');
     assert.equal(await envelope.pick(), 'D:\\picked');
+
+    // 0.4 起关联服务键名用冒号；旧宿主只有 dot 键，仍要能取到。
+    const legacyKey = internals.createDirectoryPicker(
+      ctxOf({ 'remote.directoryPicker': { pick: async () => 'D:\\legacy-picked' } }),
+    );
+    assert.equal(legacyKey.available(), true, '旧宿主 dot 键（remote.directoryPicker）要能兜底');
+    assert.equal(await legacyKey.pick(), 'D:\\legacy-picked');
+
+    const preferNew = internals.createDirectoryPicker(
+      ctxOf({
+        'remote:directoryPicker': { pick: async () => 'D:\\colon-picked' },
+        'remote.directoryPicker': { pick: async () => 'D:\\dot-picked' },
+      }),
+    );
+    assert.equal(await preferNew.pick(), 'D:\\colon-picked', '新冒号键优先于旧 dot 键');
 
     const viaRemote = internals.createDirectoryPicker(
       ctxOf({ remote: { directoryPicker: { pick: async () => null } } }),
@@ -1563,7 +1583,7 @@ await checkAsync(
 
     const failed = internals.createDirectoryPicker(
       ctxOf({
-        'remote.directoryPicker': {
+        'remote:directoryPicker': {
           pick: async () => ({
             ok: false,
             error: { code: 'directory-picker/unavailable', message: 'needs the native capability' },
@@ -1585,7 +1605,7 @@ await checkAsync(
     const late = {};
     const lazy = internals.createDirectoryPicker({ get: (name) => late[name] });
     assert.equal(lazy.available(), false);
-    late['remote.directoryPicker'] = { pick: async () => 'D:\\late' };
+    late['remote:directoryPicker'] = { pick: async () => 'D:\\late' };
     assert.equal(lazy.available(), true, '句柄必须每次现取命名空间，不能把"没有"固化下来');
     assert.equal(await lazy.pick(), 'D:\\late');
 
@@ -1595,7 +1615,7 @@ await checkAsync(
     try {
       const desktop = internals.createDirectoryPicker(
         ctxOf({
-          'remote.directoryPicker': {
+          'remote:directoryPicker': {
             pick: async () => ({ ok: false, error: { message: 'needs the native capability' } }),
           },
         }),
@@ -1620,7 +1640,7 @@ await checkAsync(
   async () => {
     const ctxOf = (services) => ({ get: (name) => services[name] });
     const refuses = ctxOf({
-      'remote.directoryPicker': {
+      'remote:directoryPicker': {
         pick: async () => ({ ok: false, error: { message: 'needs the native capability' } }),
       },
     });
