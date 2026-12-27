@@ -2,9 +2,12 @@
  * dsh-temptask — host 侧端到端冒烟测试（不依赖 DSH 进程）。
  *
  * 用一个「桩 Cordis 上下文」挂载 lib/index.js，然后直接打 HTTP 路由处理器。
- * 桩里的 workspaceRegistry **刻意复刻 DSH 的真实语义**（create 走 realpath、attachSession
- * 硬校验 cwd === workspace.path），这样测试才能抓住「先建目录 → 再建工作区 → 用工作区回传的
- * 归一化路径建会话 → 挂载」这个顺序一旦被写反就会暴露的问题。
+ * 桩默认复刻 DSH 0.4（rc.1）的语义：工作区用 defaultEnvironmentId + environments.mainDirectory，
+ * 没有 workspace.path；sessionController.create({ workspaceId }) 在主目录建会话并挂账；
+ * attachSession 不再比对 cwd，但拒绝已被别的工作区记账的会话；agents.create 拒绝带种子的
+ * 调用，带历史的会话要走 sessionData.create → agents.createFromData；活动中的会话归档需要
+ * stopActivity: true。`workspaceV2: true` / `legacyHost: true` 退回旧宿主语义（0.2/0.3）。
+ * 这样两种宿主的创建/复用/转正/修复/清理路径都能被抓住。
  *
  * 覆盖：任务=时间戳目录+临时工作区、无命名步骤、会话标题变化不改动节点名、清理/自动清理、
  * 路径穿越防护、清单损坏、跨进程并发、能力缺失时的回滚与降级。
@@ -74,6 +77,14 @@ function newState(overrides = {}) {
     observedLeases: [],
     /** 已归还租约的会话 id（`[Symbol.dispose]()` 真的被调用过）。 */
     disposedLeases: [],
+    /** 归档调用明细（0.4 的 stopActivity 选项要能被看到）。 */
+    archiveCalls: [],
+    /** 0.4：sessionData.create 收到的种子数据请求。 */
+    sessionDataCreates: [],
+    /** 0.4：试图走旧 agents.create 带种子的次数（应当恒为 0）。 */
+    legacySeededCreates: 0,
+    /** true = 退回旧宿主（≤0.3.x）的工作区/会话语义；默认 0.4 语义。 */
+    workspaceV2: overrides.legacyHost === true,
     ...overrides,
   };
 }
@@ -99,76 +110,174 @@ function volatileRow(values) {
   return refs;
 }
 
-/** 桩工作区注册表：语义对齐 DSH（realpath 归一化 + attachSession 校验 cwd）。 */
+/** 读一个工作区的主目录：0.4 走 environments，旧宿主退回 entity.path。 */
+function directoryOfWorkspace(registry, workspace) {
+  if (workspace === undefined) return undefined;
+  if (workspace.defaultEnvironmentId !== undefined && registry.environments !== undefined) {
+    return registry.environments.mainDirectory(workspace.defaultEnvironmentId);
+  }
+  return workspace.path;
+}
+
+/** 桩工作区注册表：默认对齐 0.4（v3 环境 + 显式账目），workspaceV2 时退回旧语义。 */
 function createWorkspaceRegistry(state) {
   const byId = new Map();
-  let seq = 0;
+  const environments = new Map();
+  const v3 = state.workspaceV2 !== true;
+  let wsSeq = 0;
+  let envSeq = 0;
 
-  const entity = (record) => ({
-    get id() {
-      return record.id;
-    },
-    get path() {
-      return record.path;
-    },
-    get title() {
-      return record.title;
-    },
-    get sessionIds() {
-      return [...record.sessionIds];
-    },
-    async setTitle(title) {
-      record.title = title;
-      state.titleCalls.push({ id: record.id, title });
-    },
-    async attachSession(sessionId) {
-      const headerCwd = state.sessionCwd.get(sessionId);
-      if (headerCwd === undefined) {
-        throw new Error(`cannot attach session '${sessionId}': its stored header carries no cwd`);
-      }
-      const cwd = await realpath(headerCwd);
-      if (cwd !== record.path) {
-        throw new Error(
-          `cannot attach session '${sessionId}' to workspace '${record.path}': its cwd resolves to '${cwd}'`,
-        );
-      }
-      if (!record.sessionIds.includes(sessionId)) record.sessionIds.unshift(sessionId);
-      state.attached.push({ workspaceId: record.id, sessionId });
-    },
-  });
+  const directoryOfRecord = (record) =>
+    v3 ? environments.get(record.defaultEnvironmentId)?.path : record.path;
 
-  return {
+  const bindEntity = (record) => {
+    const base = {
+      get id() {
+        return record.id;
+      },
+      get title() {
+        return record.title;
+      },
+      get sessionIds() {
+        return [...record.sessionIds];
+      },
+      async setTitle(title) {
+        record.title = title;
+        state.titleCalls.push({ id: record.id, title });
+      },
+      async attachSession(sessionId) {
+        if (!v3) {
+          // 旧宿主：会话 header.cwd 的 realpath 必须等于工作区路径。
+          const headerCwd = state.sessionCwd.get(sessionId);
+          if (headerCwd === undefined) {
+            throw new Error(`cannot attach session '${sessionId}': its stored header carries no cwd`);
+          }
+          const cwd = await realpath(headerCwd);
+          if (cwd !== record.path) {
+            throw new Error(
+              `cannot attach session '${sessionId}' to workspace '${record.path}': its cwd resolves to '${cwd}'`,
+            );
+          }
+        } else {
+          // 0.4：不再比较 cwd；会话必须存在，且不能被另一个工作区记账。
+          if (!state.sessionCwd.has(sessionId) && !state.liveSessions.has(sessionId)) {
+            throw new Error(`cannot attach session '${sessionId}': no stored session header`);
+          }
+          for (const [ownerId, other] of byId) {
+            if (ownerId !== record.id && other.sessionIds.includes(sessionId)) {
+              const error = new Error(
+                `cannot attach session '${sessionId}': workspace '${ownerId}' already accounts it`,
+              );
+              error.name = 'WorkspaceSessionOwnedError';
+              error.code = 'WORKSPACE_SESSION_OWNED';
+              throw error;
+            }
+          }
+        }
+        if (!record.sessionIds.includes(sessionId)) record.sessionIds.unshift(sessionId);
+        state.attached.push({ workspaceId: record.id, sessionId });
+      },
+    };
+    if (v3) {
+      Object.defineProperty(base, 'defaultEnvironmentId', {
+        enumerable: true,
+        get: () => record.defaultEnvironmentId,
+      });
+    } else {
+      base.path = record.path;
+    }
+    return base;
+  };
+
+  const registry = {
     async create(path, title) {
       const canonical = await realpath(path); // 目录不存在 → ENOENT，与 DSH 一致
+      if (v3) {
+        const existing = [...byId.values()].find((record) => directoryOfRecord(record) === canonical);
+        if (existing !== undefined) return bindEntity(existing);
+      }
+      const id = `ws-${(wsSeq += 1)}`;
+      if (v3) {
+        const environmentId = `env-${(envSeq += 1)}`;
+        const record = {
+          id,
+          defaultEnvironmentId: environmentId,
+          title: title ?? basename(canonical),
+          sessionIds: [],
+        };
+        environments.set(environmentId, { id: environmentId, path: canonical });
+        byId.set(id, record);
+        state.created.push({ id, defaultEnvironmentId: environmentId, directory: canonical, title: record.title });
+        return bindEntity(record);
+      }
       const record = {
-        id: `ws-${(seq += 1)}`,
+        id,
         path: canonical,
         title: title ?? basename(canonical),
         sessionIds: [],
       };
       byId.set(record.id, record);
-      state.created.push(record);
-      return entity(record);
+      state.created.push({ id: record.id, directory: canonical, title: record.title });
+      return bindEntity(record);
     },
     get(id) {
       const record = byId.get(id);
-      return record === undefined ? undefined : entity(record);
+      return record === undefined ? undefined : bindEntity(record);
     },
     list() {
-      return [...byId.values()].map(entity);
+      return [...byId.values()].map(bindEntity);
     },
     async delete(id) {
-      return byId.delete(id);
+      const record = byId.get(id);
+      if (record === undefined) return false;
+      byId.delete(id);
+      if (v3) environments.delete(record.defaultEnvironmentId);
+      return true;
     },
     async resolveByPath(path) {
       const canonical = await realpath(path);
-      const found = [...byId.values()].find((record) => record.path === canonical);
-      return found === undefined ? undefined : entity(found);
+      const found = [...byId.values()].find((record) => directoryOfRecord(record) === canonical);
+      return found === undefined ? undefined : bindEntity(found);
     },
-    async archiveSession(sessionId) {
+    async archiveSession(sessionId, options = {}) {
+      if (v3 && state.runningSessions.has(sessionId) && options?.stopActivity !== true) {
+        const error = new Error(`cannot archive session '${sessionId}': it is active`);
+        error.name = 'WorkspaceActiveSessionError';
+        throw error;
+      }
+      state.archiveCalls.push({ sessionId, stopActivity: options?.stopActivity === true });
       state.archived.push(sessionId);
     },
   };
+  if (v3) {
+    registry.environments = {
+      mainDirectory(id) {
+        const environment = environments.get(id);
+        if (environment === undefined) {
+          const error = new Error(`no environment has the id '${id}'`);
+          error.code = 'ENVIRONMENT_UNKNOWN';
+          throw error;
+        }
+        return environment.path;
+      },
+      get(id) {
+        const environment = environments.get(id);
+        return environment === undefined
+          ? undefined
+          : { id: environment.id, resources: [{ kind: 'dir', path: environment.path }] };
+      },
+      require(id) {
+        const environment = this.get(id);
+        if (environment === undefined) {
+          const error = new Error(`no environment has the id '${id}'`);
+          error.code = 'ENVIRONMENT_UNKNOWN';
+          throw error;
+        }
+        return environment;
+      },
+    };
+  }
+  return registry;
 }
 
 /** 桩实例序号：保证不同 peer（模拟不同 host 进程）拿到的 sessionId 不会撞车。 */
@@ -180,14 +289,38 @@ function createStubContext(state) {
   const listeners = new Map();
   const routes = new Map();
   const commands = new Map();
+  const v3 = state.workspaceV2 !== true;
+  const workspaceRegistry = createWorkspaceRegistry(state);
 
   const sessionController = {
     async create(request) {
       state.sessionCalls.push(request);
+      if (v3 && request.workspaceId !== undefined && request.cwd !== undefined) {
+        throw new Error('session.create accepts workspaceId or cwd, not both');
+      }
       const sessionId = `session-smoke-${tag}-${state.sessionCalls.length}`;
+      state.sessionOrder.set(sessionId, state.sessionOrder.size + 1);
+      if (v3) {
+        if (request.workspaceId !== undefined) {
+          const workspace = workspaceRegistry.get(request.workspaceId);
+          if (workspace === undefined) {
+            const error = new Error(`workspace "${request.workspaceId}" not found`);
+            error.code = 'workspace/not-found';
+            throw error;
+          }
+          state.liveSessions.add(sessionId);
+          state.sessionCwd.set(sessionId, directoryOfWorkspace(workspaceRegistry, workspace));
+          await workspace.attachSession(sessionId);
+          return { sessionId };
+        }
+        // 只给 cwd = 未分组会话（旧行为/降级路径）。
+        state.liveSessions.add(sessionId);
+        state.sessionCwd.set(sessionId, request.cwd ?? process.cwd());
+        return { sessionId };
+      }
+      // 旧宿主只认 cwd；绑定工作区由插件随后 attachSession 完成。
       state.liveSessions.add(sessionId);
       state.sessionCwd.set(sessionId, request.cwd);
-      state.sessionOrder.set(sessionId, state.sessionOrder.size + 1);
       return { sessionId };
     },
     async cancel(request) {
@@ -293,14 +426,48 @@ function createStubContext(state) {
   };
 
   /**
+   * 0.4：带种子/继承历史的会话数据走 `sessionData.create()`，再交给 `agents.createFromData()`；
+   * 旧宿主没有这个服务，继续由 `agents.create()` 直接吃 `seed`。
+   */
+  const sessionData = v3
+    ? {
+        async create(sessionId, meta = {}, options = {}) {
+          const entry = {
+            sessionId,
+            meta,
+            seed: options.seed ?? [],
+            inheritedEventCount: options.inheritedEventCount ?? 0,
+          };
+          state.sessionDataCreates.push(entry);
+          return { ...entry, header: { id: sessionId, ...meta }, close: async () => {} };
+        },
+      }
+    : undefined;
+
+  /**
    * 桩 `agents`（agent 工厂）。
    *
-   * 与真实现的两条关键语义一致：
-   *   1. 会话的 header.cwd 来自 `meta.cwd`（`attachSession` 就是拿它校验的）；
-   *   2. 建出来的会话立刻是 live 的。
+   * 与真实现的关键语义一致：
+   *   1. 会话的 header.cwd 来自 `meta.cwd`；
+   *   2. 建出来的会话立刻是 live 的；
+   *   3. 0.4 起 `create()` 只接受空会话（带种子会抛 AGENT_INVALID_OPTIONS），
+   *      带历史必须走 `createFromData(data, options)`。
    */
   const agents = {
     async create(options) {
+      if (
+        v3 &&
+        (options?.meta?.isSeeded === true ||
+          (Array.isArray(options?.seed) && options.seed.length > 0) ||
+          (options?.inheritedEventCount ?? 0) > 0)
+      ) {
+        state.legacySeededCreates += 1;
+        const error = new Error(
+          'ctx.agents.create() starts an empty Session. Use ctx.agents.createFromData() to import or fork history.',
+        );
+        error.code = 'AGENT_INVALID_OPTIONS';
+        throw error;
+      }
       state.agentCreates.push(options);
       const cwd = options?.meta?.cwd;
       if (typeof cwd === 'string') state.sessionCwd.set(options.sessionId, cwd);
@@ -313,6 +480,27 @@ function createStubContext(state) {
       state.sessionOrder.set(options.sessionId, state.sessionOrder.size + 1);
       return { agent: { id: options.sessionId } };
     },
+    ...(v3
+      ? {
+          async createFromData(data, options = {}) {
+            state.agentCreates.push({
+              sessionId: data.sessionId,
+              seed: data.seed,
+              inheritedEventCount: data.inheritedEventCount,
+              meta: data.meta,
+              ...(options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions }),
+            });
+            const cwd = data?.meta?.cwd;
+            if (typeof cwd === 'string') state.sessionCwd.set(data.sessionId, cwd);
+            if (typeof options.setup === 'function') {
+              await options.setup({ get: () => undefined }, { id: data.sessionId });
+            }
+            state.liveSessions.add(data.sessionId);
+            state.sessionOrder.set(data.sessionId, state.sessionOrder.size + 1);
+            return { agent: { id: data.sessionId }, dispose: async () => {} };
+          },
+        }
+      : {}),
     get: (id) => (state.liveSessions.has(id) ? { id } : undefined),
   };
 
@@ -328,8 +516,6 @@ function createStubContext(state) {
   const agentDefaultModel = {
     currentSelection: () => ({ provider: 'deepseek', model: 'smoke-model' }),
   };
-
-  const workspaceRegistry = createWorkspaceRegistry(state);
 
   const sessionTitle = {
     get: (session) => {
@@ -393,6 +579,8 @@ function createStubContext(state) {
           return state.noSessionQuery === true ? undefined : sessionQuery;
         case 'agents':
           return agents;
+        case 'sessionData':
+          return v3 ? sessionData : undefined;
         case 'agentPresets':
           return state.noAgentPresets === true ? undefined : agentPresets;
         case 'agentDefaultModel':
@@ -520,16 +708,20 @@ try {
   check('任务目录被做成临时工作区（节点路径 = realpath 归一化后的目录）', () => {
     const created = state.created[0];
     assert.ok(created !== undefined, '应创建工作区');
-    assert.equal(created.path, canonicalFirst);
+    assert.equal(created.directory, canonicalFirst);
     assert.equal(created.title, basename(canonicalFirst), '占位标题 = 目录 basename（时间戳）');
     assert.equal(first.workspaceId, created.id);
     assert.equal(first.workspaceCreated, true);
+    const entity = workspaceRegistry.get(first.workspaceId);
+    assert.equal(directoryOfWorkspace(workspaceRegistry, entity), canonicalFirst);
+    assert.equal(entity.defaultEnvironmentId, created.defaultEnvironmentId, '0.4 工作区带默认环境 id');
   });
 
-  check('会话 cwd = 任务目录，且**只传 cwd**（不传 workspaceId）', () => {
+  check('0.4 建会话：只传 workspaceId（不传 cwd），宿主在主目录建会话并挂进工作区账目', () => {
     assert.equal(state.sessionCalls.length, 1);
-    assert.deepEqual(Object.keys(state.sessionCalls[0]), ['cwd']);
-    assert.equal(state.sessionCalls[0].cwd, first.task.path);
+    assert.deepEqual(Object.keys(state.sessionCalls[0]), ['workspaceId']);
+    assert.equal(state.sessionCalls[0].workspaceId, first.workspaceId);
+    assert.equal(state.sessionCwd.get(first.sessionId), first.task.path, '会话 cwd = 工作区主目录');
     assert.match(first.sessionId, /^session-smoke-\d+-1$/u);
   });
 
@@ -537,6 +729,10 @@ try {
     assert.equal(state.attached.length, 1);
     assert.equal(state.attached[0].sessionId, first.sessionId);
     assert.equal(state.attached[0].workspaceId, first.workspaceId);
+    assert.ok(
+      workspaceRegistry.get(first.workspaceId).sessionIds.includes(first.sessionId),
+      '工作区账目里要有这条会话',
+    );
   });
 
   const afterCreate = await call(routes, `${API}/state`);
@@ -941,6 +1137,8 @@ try {
   /* 22. 运行中的任务：删除前先中止当轮 */
   const canceledBefore = polState.canceled.length;
   const liveTask = await call(pol.routes, `${API}/create`, 'POST', {});
+  // 0.4：运行中的会话默认拒绝归档（WorkspaceActiveSessionError），除非带 stopActivity: true。
+  polState.runningSessions.add(liveTask.sessionId);
   const liveDelete = await call(pol.routes, `${API}/delete`, 'POST', {
     id: liveTask.task.id,
     confirm: true,
@@ -948,7 +1146,12 @@ try {
   check('删除仍在运行的任务：先 cancel 当轮再删目录（不让 agent 往已消失的目录写）', () => {
     assert.equal(liveDelete.ok, true);
     assert.equal(liveDelete.sessionsCanceled, 1);
+    assert.equal(liveDelete.sessionsArchived, 1, '活动中的会话用 stopActivity: true 归档成功');
     assert.deepEqual(polState.canceled.slice(canceledBefore), [liveTask.sessionId]);
+    assert.deepEqual(
+      polState.archiveCalls[polState.archiveCalls.length - 1],
+      { sessionId: liveTask.sessionId, stopActivity: true },
+    );
   });
 
   /* 23. 删除策略 keep：不归档，会话留在官方的「未分组」 */
@@ -1387,14 +1590,18 @@ try {
   check('转正成功：新节点 = 新目录名（标题就是目录 basename），旧节点被移除', () => {
     const list = pr.workspaceRegistry.list();
     assert.equal(list.length, 1, '旧节点必须删掉，否则侧边栏会留一个指向空路径的死节点');
-    assert.equal(list[0].path, promotedPath);
+    assert.equal(directoryOfWorkspace(pr.workspaceRegistry, list[0]), promotedPath);
     assert.equal(list[0].title, 'my-project', '标题 = 新目录名（DSH 对工作区的默认语义）');
     assert.equal(promoted.workspaceId, list[0].id);
     assert.equal(pr.workspaceRegistry.get(first.workspaceId), undefined);
   });
 
-  check('转正成功：用官方 fork 种子把对话复刻进新 cwd 下的新会话', () => {
+  check('转正成功：0.4 经 sessionData.create → agents.createFromData 把对话复刻进新 cwd 下的新会话', () => {
     assert.equal(prState.agentCreates.length, promotesBefore + 1, '应当恰好建一条会话');
+    assert.equal(prState.legacySeededCreates, 0, '0.4 上不能走会抛 AGENT_INVALID_OPTIONS 的 agents.create 种子路径');
+    assert.equal(prState.sessionDataCreates.length, 1, '种子要先写进 sessionData.create');
+    assert.equal(prState.sessionDataCreates[0].sessionId, seeded.sessionId);
+    assert.equal(prState.sessionDataCreates[0].inheritedEventCount, 3);
     assert.equal(promoted.historyCarried, true);
     assert.equal(promoted.sessionsCarried?.length, 1, '结果里应带上复刻明细');
     assert.equal(promoted.sessionsCarried[0].sessionId, seeded.sessionId);
@@ -1439,8 +1646,13 @@ try {
     assert.equal(plain.historyCarried, false);
     assert.equal(prState.agentCreates.length, createsBefore, '不该走 agents.create');
     assert.equal(prState.sessionCalls.length, sessionCallsBefore + 1);
+    assert.deepEqual(
+      prState.sessionCalls[prState.sessionCalls.length - 1],
+      { workspaceId: plain.workspaceId },
+      '0.4 上按 workspaceId 建会话（宿主自己取新家主目录并挂账）',
+    );
     assert.equal(
-      prState.sessionCalls[prState.sessionCalls.length - 1].cwd,
+      prState.sessionCwd.get(plain.sessionId),
       join(formalReal, 'plain-move'),
       '新会话的 cwd 必须是新家',
     );
@@ -1804,7 +2016,7 @@ try {
       assert.ok(repaired.text.includes('标题：老对话'), repaired.text);
       const ws = empty.workspaceRegistry
         .list()
-        .find((row) => row.path.endsWith('kept-history'));
+        .find((row) => directoryOfWorkspace(empty.workspaceRegistry, row).endsWith('kept-history'));
       assert.ok(ws !== undefined, '修复后工作区仍在');
       assert.ok(ws.sessionIds.length >= 2, `修复后应有至少 2 条会话，实际 ${ws.sessionIds.length}`);
     });
@@ -1856,6 +2068,101 @@ try {
       assert.equal(promoted.ok, true, JSON.stringify(promoted));
       assert.ok(leaseState.observedLeases.length >= 1, '至少要读过一条来源会话');
       assert.deepEqual(leaseState.disposedLeases, leaseState.observedLeases, '读一条就该还一条');
+    });
+  }
+
+  /* ─── 0.4 成员语义：会话已被别的工作区记账时不重复归属 ─── */
+  {
+    const ownedState = newState();
+    const owned = createStubContext(ownedState);
+    plugin.apply(owned.ctx, {
+      rootDir: join(workspace, 'owned-root'),
+      dataDir: join(workspace, 'owned-data'),
+      autoCleanDays: 0,
+    });
+    const task = await call(owned.routes, `${API}/create`, 'POST', {});
+    // 模拟用户删了任务节点：目录与会话都还在，工作区账目没了。
+    await owned.workspaceRegistry.delete(task.workspaceId);
+    const otherDir = join(workspace, 'owned-other-workspace');
+    await mkdir(otherDir, { recursive: true });
+    const other = await owned.workspaceRegistry.create(otherDir);
+    await other.attachSession(task.sessionId);
+    const reopened = await call(owned.routes, `${API}/open`, 'POST', { id: task.task.id });
+    const ownedView = await call(owned.routes, `${API}/state`);
+    const row = ownedView.tasks.find((item) => item.id === task.task.id);
+    check('0.4 打开任务：会话已被别的工作区记账 → 不重复归属、不复用报错，如实告警', () => {
+      assert.equal(reopened.ok, true, JSON.stringify(reopened));
+      assert.equal(reopened.reused, true);
+      assert.equal(reopened.sessionId, task.sessionId);
+      assert.deepEqual(other.sessionIds, [task.sessionId], '原归属工作区保留这条会话');
+      const rebuilt = owned.workspaceRegistry.get(row.workspaceId);
+      assert.ok(rebuilt !== undefined);
+      assert.notEqual(rebuilt.id, other.id);
+      assert.equal(rebuilt.sessionIds.includes(task.sessionId), false, '不能被两个工作区同时记账');
+      assert.ok(
+        ownedView.warnings.some((line) => line.includes('另一个工作区记账') || line.includes('未能挂进任务节点')),
+        `应有归属冲突告警：${JSON.stringify(ownedView.warnings)}`,
+      );
+    });
+  }
+
+  /* ─── 旧宿主（≤0.3.x / v2 工作区）回退路径 ─── */
+  {
+    const legacyState = newState({ workspaceV2: true });
+    const legacy = createStubContext(legacyState);
+    plugin.apply(legacy.ctx, {
+      rootDir: join(workspace, 'legacy-root'),
+      dataDir: join(workspace, 'legacy-data'),
+      autoCleanDays: 0,
+    });
+    const task = await call(legacy.routes, `${API}/create`, 'POST', {});
+    check('旧宿主（v2 工作区）：建任务退回 create({cwd}) + attachSession，工作区实体带 .path', () => {
+      assert.equal(task.ok, true, JSON.stringify(task));
+      assert.deepEqual(Object.keys(legacyState.sessionCalls[0]), ['cwd']);
+      assert.equal(legacyState.sessionCalls[0].cwd, task.task.path);
+      const entity = legacy.workspaceRegistry.get(task.workspaceId);
+      assert.equal(entity.path, task.task.path);
+      assert.equal(entity.defaultEnvironmentId, undefined);
+      assert.equal(legacy.workspaceRegistry.environments, undefined);
+      assert.equal(legacyState.attached.length, 1);
+      assert.equal(legacyState.attached[0].workspaceId, task.workspaceId);
+      assert.equal(legacyState.attached[0].sessionId, task.sessionId);
+    });
+
+    legacyState.sessionEvents.set(task.sessionId, [
+      { type: 'turn/start', seq: 0, time: 10, data: { turn: 't1' } },
+      { type: 'assistant/message', seq: 1, time: 11, data: {} },
+      { type: 'turn/end', seq: 2, time: 12, data: { turn: 't1' } },
+    ]);
+    disposeSession(legacy, legacyState, task.sessionId);
+    const legacyFormal = join(workspace, 'legacy-formal');
+    await mkdir(legacyFormal, { recursive: true });
+    const promoted = await call(legacy.routes, `${API}/promote`, 'POST', {
+      id: task.task.id,
+      name: 'legacy-project',
+      parentDir: legacyFormal,
+      carry: true,
+      open: false,
+      confirm: true,
+    });
+    const seeded = legacyState.agentCreates[legacyState.agentCreates.length - 1];
+    check('旧宿主（v2 工作区）：转正仍走 agents.create({seed}) 旧路径，不碰 sessionData', () => {
+      assert.equal(promoted.ok, true, JSON.stringify(promoted));
+      assert.equal(promoted.historyCarried, true);
+      assert.equal(legacyState.sessionDataCreates.length, 0);
+      assert.equal(legacyState.legacySeededCreates, 0);
+      assert.equal(seeded.sessionId, promoted.sessionId);
+      assert.ok(Array.isArray(seeded.seed) && seeded.seed.length === 4);
+      assert.equal(seeded.meta.cwd, promoted.to);
+      assert.equal(seeded.meta.isSeeded, true);
+      assert.equal(seeded.meta.parentSession, task.sessionId);
+      assert.equal(seeded.inheritedEventCount, 3);
+      assert.ok(
+        legacyState.attached.some(
+          (entry) => entry.workspaceId === promoted.workspaceId && entry.sessionId === seeded.sessionId,
+        ),
+        '复刻出的会话要挂进新工作区',
+      );
     });
   }
 

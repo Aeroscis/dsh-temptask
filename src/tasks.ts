@@ -20,7 +20,7 @@ import { promoteTask, replayHistoriesIntoWorkspace } from './promote.js';
 import {
   attachSessionToWorkspace,
   cancelSession,
-  createSessionForDir,
+  createSessionInWorkspace,
   isSessionLive,
   isSessionRunning,
   messageOf,
@@ -32,6 +32,7 @@ import {
   getTaskWorkspace,
   removeTaskWorkspace,
   sessionAccountOf,
+  workspaceDirectory,
 } from './workspaces.js';
 import {
   ERROR_CODES,
@@ -306,8 +307,12 @@ export class TemptaskManager {
     }
     const workspace = ensured.workspace;
 
-    // 2) 会话：cwd 用工作区回传的归一化路径（realpath），否则 attach 会因路径不等而失败
-    const session = await createSessionForDir(this.deps.ctx, workspace.path);
+    // 2) 会话：0.4 用 workspaceId 由宿主建在主目录并挂账；旧宿主用归一化后的 cwd + 显式 attach
+    const session = await createSessionInWorkspace(
+      this.deps.ctx,
+      workspace.workspaceId,
+      workspace.path,
+    );
     const sessionId = session.sessionId;
     if (sessionId === undefined) {
       await this.rollbackDirectory(workspace.path);
@@ -319,11 +324,10 @@ export class TemptaskManager {
       );
     }
 
-    // 3) 挂进工作区 —— 这一步决定它出现在侧边栏哪个节点下
-    const attached = await attachSessionToWorkspace(this.deps.ctx, workspace.workspaceId, sessionId);
-    if (!attached.attached) {
+    // 3) 确认挂进工作区 —— 这一步决定它出现在侧边栏哪个节点下（0.4 上创建时已由宿主挂好）
+    if (session.attached !== true) {
       this.recordWarning(
-        `会话已创建但未能挂进任务节点（${attached.reason ?? '未知原因'}），它可能出现在「未分组」下`,
+        `会话已创建但未能挂进任务节点（${session.reason ?? '未知原因'}），它可能出现在「未分组」下`,
       );
     }
 
@@ -398,13 +402,27 @@ export class TemptaskManager {
 
     if (isSessionLive(this.deps.ctx, task.sessionId)) {
       const sessionId = task.sessionId as string;
-      await attachSessionToWorkspace(this.deps.ctx, workspace.workspaceId, sessionId);
+      const attached = await attachSessionToWorkspace(
+        this.deps.ctx,
+        workspace.workspaceId,
+        sessionId,
+      );
+      if (!attached.attached) {
+        this.recordWarning(
+          `会话 ${sessionId} 未能挂进任务节点（${attached.reason ?? '未知原因'}）；` +
+            '若它已被另一个工作区记账，本插件不会把它挪走',
+        );
+      }
       const updated = await this.markActive(task.id);
       this.requestOpen(task.id, sessionId);
       return { ok: true, task: updated ?? this.toView(task), sessionId, reused: true };
     }
 
-    const session = await createSessionForDir(this.deps.ctx, workspace.path);
+    const session = await createSessionInWorkspace(
+      this.deps.ctx,
+      workspace.workspaceId,
+      workspace.path,
+    );
     const sessionId = session.sessionId;
     if (sessionId === undefined) {
       return failure(
@@ -413,7 +431,11 @@ export class TemptaskManager {
         session.reason ?? '当前 DSH 未提供可用于创建会话的服务',
       );
     }
-    await attachSessionToWorkspace(this.deps.ctx, workspace.workspaceId, sessionId);
+    if (session.attached !== true) {
+      this.recordWarning(
+        `会话已创建但未能挂进任务节点（${session.reason ?? '未知原因'}），它可能出现在「未分组」下`,
+      );
+    }
 
     const updated = await this.deps.store.mutate((draft) => {
       const target = draft.tasks.find((row) => row.id === task.id);
@@ -625,6 +647,14 @@ export class TemptaskManager {
         '先把该目录添加为工作区（侧边栏「添加工作区」），再重试。',
       );
     }
+    const workspacePath = workspaceDirectory(ctx, workspace);
+    if (workspacePath === undefined) {
+      return failure(
+        ERROR_CODES.noWorkspace,
+        `无法读取工作区主目录：${trimmed}`,
+        '工作区记录可能已损坏（默认环境缺失）；可在侧边栏删除该节点后重新添加。',
+      );
+    }
 
     const query = ctx.get<DshSessionQueryService>('sessionQuery');
     if (query === undefined || typeof query.listSessions !== 'function') {
@@ -669,13 +699,13 @@ export class TemptaskManager {
     const outcome = await replayHistoriesIntoWorkspace(
       { ctx, log: this.deps.log },
       orphaned.map((header) => header.id),
-      workspace.path,
+      workspacePath,
       workspace.id,
     );
 
     const result: RepairResult = {
       workspaceId: workspace.id,
-      workspacePath: workspace.path,
+      workspacePath,
       carried: outcome.carried.length > 0,
       sessionsCarried: outcome.carried,
       candidates: orphaned.length,
@@ -692,7 +722,7 @@ export class TemptaskManager {
 
     this.deps.log(
       'info',
-      `repaired ${workspace.path} ← ${
+      `repaired ${workspacePath} ← ${
         outcome.carried.map((row) => `${row.sourceSessionId}→${row.sessionId}`).join(',') || '-'
       } (carried: ${outcome.carried.length}, orphans: ${orphaned.length})`,
     );
@@ -851,7 +881,12 @@ export class TemptaskManager {
     const ensured = await ensureTaskWorkspace(this.deps.ctx, target);
     const workspaceId = ensured.ok ? ensured.workspace.workspaceId : undefined;
     if (ensured.ok) {
-      await attachSessionToWorkspace(this.deps.ctx, workspaceId, sessionId);
+      const attached = await attachSessionToWorkspace(this.deps.ctx, workspaceId, sessionId);
+      if (!attached.attached) {
+        this.recordWarning(
+          `自动登记会话 ${sessionId} 未能挂进任务节点：${attached.reason ?? '未知原因'}`,
+        );
+      }
     } else {
       this.recordWarning(`自动登记会话 ${sessionId} 失败：${ensured.message}`);
     }

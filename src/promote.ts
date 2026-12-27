@@ -30,7 +30,7 @@ import { buildSeed, type SeedSourceEvent } from './seed.js';
 import {
   attachSessionToWorkspace,
   cancelSession,
-  createSessionForDir,
+  createSessionInWorkspace,
   isSessionLive,
   messageOf,
   mintSessionId,
@@ -241,6 +241,13 @@ interface SeededCreation {
 /**
  * 把一条已完成前缀的旧会话复刻成目标 cwd 下的新会话，并挂进目标工作区。
  *
+ * 两条宿主路径：
+ *   - 0.4（`agents.createFromData` 可用）：`agents.create()` 只接受空会话，带 `seed` /
+ *     `inheritedEventCount` / `meta.isSeeded` 会抛 `AGENT_INVALID_OPTIONS`。所以先用
+ *     `sessionData.create(sessionId, meta, { seed, inheritedEventCount })` 造可写数据，
+ *     再交给 `agents.createFromData(data, { agentOptions, setup })` 发布。
+ *   - 旧宿主：继续用 `agents.create({ sessionId, seed, inheritedEventCount, meta, ... })`。
+ *
  * 装配顺序逐条对齐官方 `ApiSessionAgentController.create()`：
  *   `agentOptions` ← `ctx.agentDefaultModel.currentSelection()`
  *   `setup`/`agentPreset` ← `ctx.agentPresets.resolve(...)` + `mount(...)`
@@ -261,6 +268,13 @@ async function createSeededSession(
   }
 
   const sessionId = mintSessionId();
+  let meta: DshSessionMeta | undefined;
+  let startOptions:
+    | {
+        agentOptions?: { provider: string; model: string };
+        setup?: (agentCtx: unknown, agent: unknown) => void | Promise<void>;
+      }
+    | undefined;
   try {
     const presets = ctx.get<DshAgentPresetsService>('agentPresets');
     const requested = observed.projections?.values.agentPreset;
@@ -292,19 +306,38 @@ async function createSeededSession(
       }
     }
 
-    await agents.create({
-      sessionId,
-      seed: built.seed,
-      inheritedEventCount: built.inheritedEventCount,
-      meta: {
-        cwd: targetCwd,
-        parentSession: sourceSessionId,
-        isSeeded: true,
-        ...(agentPreset === undefined ? {} : { agentPreset }),
-      },
+    meta = {
+      cwd: targetCwd,
+      parentSession: sourceSessionId,
+      isSeeded: true,
+      ...(agentPreset === undefined ? {} : { agentPreset }),
+    };
+    startOptions = {
       ...(agentOptions === undefined ? {} : { agentOptions }),
       ...(setup === undefined ? {} : { setup }),
-    });
+    };
+    const sessionData = ctx.get<DshSessionDataService>('sessionData');
+    if (
+      typeof agents.createFromData === 'function' &&
+      sessionData !== undefined &&
+      typeof sessionData.create === 'function'
+    ) {
+      // 0.4：先把种子写进可写会话数据，再由 createFromData 启动并发布 Agent。
+      const data = await sessionData.create(sessionId, meta, {
+        seed: built.seed,
+        inheritedEventCount: built.inheritedEventCount,
+      });
+      await agents.createFromData(data, startOptions);
+    } else {
+      // 旧宿主：agents.create 直接接受种子与继承切点。
+      await agents.create({
+        sessionId,
+        seed: built.seed,
+        inheritedEventCount: built.inheritedEventCount,
+        meta,
+        ...startOptions,
+      });
+    }
   } catch (error) {
     return { reason: `用种子重建会话失败：${messageOf(error)}` };
   }
@@ -341,7 +374,7 @@ async function carryHistories(
 
   /** 降级：一条历史都没带成时，在同一目录建一条空会话（官方 sessionController 路径）。 */
   const plain = async (reason?: string): Promise<CarryOutcome> => {
-    const created = await createSessionForDir(ctx, targetCwd);
+    const created = await createSessionInWorkspace(ctx, targetWorkspaceId, targetCwd);
     if (created.sessionId === undefined) {
       return {
         carried: [],
@@ -349,9 +382,11 @@ async function carryHistories(
         reason: `${reason === undefined ? '' : `${reason}；`}并且新会话也没建成：${created.reason ?? '未知原因'}`,
       };
     }
-    const attached = await attachSessionToWorkspace(ctx, targetWorkspaceId, created.sessionId);
-    if (!attached.attached) {
-      deps.log('warn', `转正：新会话 ${created.sessionId} 未能挂进新工作区（${attached.reason ?? ''}）`);
+    if (created.attached !== true) {
+      deps.log(
+        'warn',
+        `转正：新会话 ${created.sessionId} 未能挂进新工作区（${created.reason ?? '未知原因'}）`,
+      );
     }
     return {
       carried: [],

@@ -1510,11 +1510,13 @@ window.__ModuleLoader__.load({
     /**
      * 解析官方目录选择器。
      *
-     * 服务名：0.2.0-rc.x 的每个 Remote namespace 就是一个独立服务 `remote.directoryPicker`
-     * （官方 api-gateway 的 `remoteServiceKey`），再兜一层 `ctx.get('remote').directoryPicker`。
+     * 服务名：每个 Remote namespace 就是一个独立 cordis 服务；0.4 起 Cordis 关联服务键名用 `:`
+     * （`remote:directoryPicker`，官方插件 inject 的也是它），旧宿主上是 `remote.directoryPicker`。
+     * 先取新键，再兜旧键，最后再兜一层 `ctx.get('remote').directoryPicker`（老版本属性面）。
      */
     function createDirectoryPicker(ctx) {
-        const namespaceOf = () => ctx.get('remote.directoryPicker') ??
+        const namespaceOf = () => ctx.get('remote:directoryPicker') ??
+            ctx.get('remote.directoryPicker') ??
             ctx.get('remote')?.directoryPicker;
         return {
             available: () => desktopDirectoryPick() !== undefined || typeof namespaceOf()?.pick === 'function',
@@ -2171,6 +2173,7 @@ window.__ModuleLoader__.load({
                 host.effect(() => {
                     const disposeIcon = slots.register({ name: 'contextMenu.icon', key: `${NS}.workspace-promote` }, () => React.createElement(ICONS.heart, { size: 16 }));
                     const disposeItem = menus.register({
+                        id: `${NS}.workspace-promote`,
                         target: 'workspace',
                         order: 250,
                         resolve: (value) => {

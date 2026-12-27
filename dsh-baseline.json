@@ -1,7 +1,7 @@
 {
   "$comment": "本文件由 node scripts/compat-probe.mjs --write-baseline 生成，记录确认可用的宿主版本与接口表面，供后续升级比对。",
-  "runtime": "0.3.0-rc.1",
-  "recordedAt": "2026-12-14T02:04:30.703Z",
+  "runtime": "0.4.0-rc.1",
+  "recordedAt": "2026-12-27T10:39:24.556Z",
   "surface": {
     "hostServices": {
       "webServer": {
@@ -37,6 +37,11 @@
       "agents": {
         "provided": true,
         "provider": "dsh-agent",
+        "missingMembers": []
+      },
+      "sessionData": {
+        "provided": true,
+        "provider": "dsh-session-data",
         "missingMembers": []
       },
       "sessionQuery": {
@@ -123,37 +128,42 @@
     "packages": {
       "@deepseek-ai/dsh-session-store": {
         "present": true,
-        "version": "0.3.0-rc.1",
+        "version": "0.4.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-workspace": {
         "present": true,
-        "version": "0.3.0-rc.1",
+        "version": "0.4.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-api-session-controller": {
         "present": true,
-        "version": "0.3.0-rc.1",
+        "version": "0.4.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-api-workspace-files": {
         "present": true,
-        "version": "0.3.0-rc.1",
+        "version": "0.4.0-rc.1",
+        "entry": true
+      },
+      "@deepseek-ai/dsh-session-data": {
+        "present": true,
+        "version": "0.4.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-api-workspace-controller": {
         "present": true,
-        "version": "0.3.0-rc.1",
+        "version": "0.4.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-client-ui-session": {
         "present": true,
-        "version": "0.3.0-rc.1",
+        "version": "0.4.0-rc.1",
         "entry": true
       },
       "@deepseek-ai/dsh-client-ui-workspace": {
         "present": true,
-        "version": "0.3.0-rc.1",
+        "version": "0.4.0-rc.1",
         "entry": true
       }
     }

@@ -2087,7 +2087,7 @@ interface DshRemoteDirectoryPicker {
  * 官方目录选择器句柄。
  *
  * 为什么是"句柄 + 每次现取"而不是一个解析好的函数：`remote.<namespace>` 是 api-gateway
- * 在**挂载时**才注册的 cordis 服务（`remoteServiceKey = remote.${namespace}`），而本插件的
+ * 在**挂载时**才注册的 cordis 服务（0.4 起键名是 `remote:${namespace}`），而本插件的
  * apply 并不声明依赖它——apply 那一刻它可能还没挂上。如果那时就把结果固化成"没有"，
  * 「浏览…」会在这台机器上永远消失。所以：`available()` 在**面板打开时**现探，
  * `pick()` 每次现取。
@@ -2146,11 +2146,13 @@ function normalizePickedPath(value: unknown): string | null {
 /**
  * 解析官方目录选择器。
  *
- * 服务名：0.2.0-rc.x 的每个 Remote namespace 就是一个独立服务 `remote.directoryPicker`
- * （官方 api-gateway 的 `remoteServiceKey`），再兜一层 `ctx.get('remote').directoryPicker`。
+ * 服务名：每个 Remote namespace 就是一个独立 cordis 服务；0.4 起 Cordis 关联服务键名用 `:`
+ * （`remote:directoryPicker`，官方插件 inject 的也是它），旧宿主上是 `remote.directoryPicker`。
+ * 先取新键，再兜旧键，最后再兜一层 `ctx.get('remote').directoryPicker`（老版本属性面）。
  */
 function createDirectoryPicker(ctx: ClientContext): DirectoryPicker {
   const namespaceOf = (): DshRemoteDirectoryPicker | undefined =>
+    ctx.get<DshRemoteDirectoryPicker>('remote:directoryPicker') ??
     ctx.get<DshRemoteDirectoryPicker>('remote.directoryPicker') ??
     ctx.get<{ directoryPicker?: DshRemoteDirectoryPicker }>('remote')?.directoryPicker;
   return {
@@ -3170,6 +3172,7 @@ const plugin: TemptaskClientPlugin = {
           () => React.createElement(ICONS.heart, { size: 16 }),
         );
         const disposeItem = menus.register({
+          id: `${NS}.workspace-promote`,
           target: 'workspace',
           order: 250,
           resolve: (value) => {

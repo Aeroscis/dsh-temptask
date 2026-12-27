@@ -5,6 +5,9 @@
  *   - 没有公开的 `session.create` 服务；真正的入口是 `ctx.sessionController`
  *     （即 `ctx.remote.session` 的 host 实现），其 `create()` 明确接受
  *     「只给 cwd、不给 workspaceId」= 有工作目录但不绑定任何工作空间；
+ *   - 0.4（workspace 存储 v3）起 `create()` 的 `workspaceId` / `cwd` 互斥：给
+ *     `workspaceId` 会在该工作区默认环境的主目录里建会话**并挂进它的账目**；只给 `cwd`
+ *     则建一条未分组会话。旧宿主（≤0.3.x）走「只给 cwd → attachSession」那条路；
  *   - `ctx.sessionController` 内部走 `ctx.agents.create(...)`，agent 归
  *     sessionController 自己的 fiber 所有——因此**不会**随本插件 reload 而被销毁；
  *   - 降级路径 `ctx.agents.create({ sessionId, meta: { cwd } })` 同样可用
@@ -17,6 +20,11 @@ export type SessionCreationVia = 'sessionController' | 'agents' | 'none';
 export interface SessionCreation {
   sessionId?: string;
   via: SessionCreationVia;
+  /**
+   * 会话是否已经挂进目标工作区的账目：true = 已挂；false = 会话建出来了但没挂进去
+   * （或已被另一个工作区记账）；undefined = 根本没有建出会话。
+   */
+  attached?: boolean;
   /** `via === 'none'` 时的原因，供 UI/命令提示。 */
   reason?: string;
 }
@@ -61,6 +69,91 @@ export async function createSessionForDir(
     sessionId: undefined,
     via: 'none',
     reason: fallback.reason ?? '当前 DSH 未提供 sessionController / agents 服务',
+  };
+}
+
+/**
+ * 当前宿主是不是 0.4 的「工作区拥有环境 + 显式会话账目」模型。
+ *
+ * 判据同时看 registry.environments.mainDirectory 与工作区的 defaultEnvironmentId：
+ * 旧宿主两样都没有，继续走 cwd + attachSession。
+ */
+function workspaceUsesEnvironments(ctx: DshContext, workspaceId: string): boolean {
+  const registry = ctx.get<DshWorkspaceRegistryService>('workspaceRegistry');
+  const environments = registry?.environments;
+  if (environments === undefined || typeof environments.mainDirectory !== 'function') return false;
+  let workspace: DshWorkspaceEntity | undefined;
+  try {
+    workspace = registry?.get(workspaceId);
+  } catch {
+    return false;
+  }
+  return (
+    workspace !== undefined &&
+    typeof workspace.defaultEnvironmentId === 'string' &&
+    workspace.defaultEnvironmentId.length > 0
+  );
+}
+
+/**
+ * 在目标工作区里创建一条会话并确保它挂在该工作区账目下。
+ *
+ * 0.4 宿主：`sessionController.create({ workspaceId })` 由宿主在主目录建会话并直接挂账，
+ * 不再传 cwd，也不再多调一次 attach（避免「会话已建好但挂进别处」的重复归属）。
+ * 旧宿主：保持原逻辑（`create({ cwd })` → `workspace.attachSession`）。
+ * 控制面不可用/失败时退到 `agents.create({ sessionId, meta: { cwd } })` 再显式挂账；
+ * 这时若会话已被另一个工作区记账，`attachSession` 会拒绝，绝不重复归属。
+ */
+export async function createSessionInWorkspace(
+  ctx: DshContext,
+  workspaceId: string,
+  cwd: string,
+): Promise<SessionCreation> {
+  const viaEnvironment = workspaceUsesEnvironments(ctx, workspaceId);
+  const controller = ctx.get<DshSessionControllerService>('sessionController');
+  let primaryReason: string | undefined;
+  if (controller !== undefined && typeof controller.create === 'function') {
+    try {
+      const created = await controller.create(viaEnvironment ? { workspaceId } : { cwd });
+      const sessionId =
+        created !== null && typeof created === 'object' ? String(created.sessionId ?? '') : '';
+      if (sessionId.length > 0) {
+        if (viaEnvironment) {
+          // 0.4 的 sessionController.create({ workspaceId }) 内部会 workspace.attachSession(sessionId)。
+          return { sessionId, via: 'sessionController', attached: true };
+        }
+        const attached = await attachSessionToWorkspace(ctx, workspaceId, sessionId);
+        return {
+          sessionId,
+          via: 'sessionController',
+          attached: attached.attached,
+          ...(attached.attached || attached.reason === undefined ? {} : { reason: attached.reason }),
+        };
+      }
+      primaryReason = 'sessionController 未返回 sessionId';
+    } catch (error) {
+      primaryReason = `sessionController 创建失败：${messageOf(error)}`;
+    }
+  }
+
+  // 降级：直接用 agents 工厂建会话（自带 cwd、无工作空间），再显式挂进目标工作区。
+  const fallback = await createViaAgents(ctx, cwd);
+  if (fallback.sessionId === undefined) {
+    return {
+      sessionId: undefined,
+      via: 'none',
+      reason: primaryReason ?? fallback.reason ?? '当前 DSH 未提供 sessionController / agents 服务',
+    };
+  }
+  const attached = await attachSessionToWorkspace(ctx, workspaceId, fallback.sessionId);
+  const reasons = [primaryReason, attached.attached ? undefined : attached.reason].filter(
+    (value): value is string => value !== undefined && value.length > 0,
+  );
+  return {
+    sessionId: fallback.sessionId,
+    via: 'agents',
+    attached: attached.attached,
+    ...(reasons.length === 0 ? {} : { reason: reasons.join('；') }),
   };
 }
 
@@ -228,9 +321,10 @@ export async function openPathInFileManager(
 /**
  * 把会话挂进任务工作区 —— 这一步决定了侧边栏里它归到哪个节点下。
  *
- * DSH 的硬校验：会话 `header.cwd` 的 realpath 必须等于 `workspace.path`。
- * 因此调用方必须先 `workspaceRegistry.create()/resolveByPath()` 拿到**归一化后的路径**，
- * 再用那个路径去建会话（见 workspaces.ts 的 ensureTaskWorkspace）。
+ * 旧宿主的硬校验：会话 `header.cwd` 的 realpath 必须等于工作区路径，所以调用方必须先
+ * 通过 `ensureTaskWorkspace` 拿到归一化后的主目录。0.4 起 `attachSession` 不再比较目录，
+ * 但会拒绝已被另一个工作区记账的会话（`WorkspaceSessionOwnedError`）——这里把它翻成
+ * `attached: false`，由调用方如实告警，绝不去动别的工作区的账目。
  */
 export async function attachSessionToWorkspace(
   ctx: DshContext,
@@ -242,12 +336,27 @@ export async function attachSessionToWorkspace(
   }
   const registry = ctx.get<DshWorkspaceRegistryService>('workspaceRegistry');
   if (registry === undefined) return { attached: false, reason: '宿主未提供 workspaceRegistry' };
-  const workspace = registry.get(workspaceId);
+  let workspace: DshWorkspaceEntity | undefined;
+  try {
+    workspace = registry.get(workspaceId);
+  } catch (error) {
+    return { attached: false, reason: messageOf(error) };
+  }
   if (workspace === undefined) return { attached: false, reason: `工作区 ${workspaceId} 不存在` };
   try {
     await workspace.attachSession(sessionId);
     return { attached: true };
   } catch (error) {
+    const code =
+      error !== null && typeof error === 'object'
+        ? (error as { code?: unknown }).code
+        : undefined;
+    if (
+      code === 'WORKSPACE_SESSION_OWNED' ||
+      (error instanceof Error && error.name === 'WorkspaceSessionOwnedError')
+    ) {
+      return { attached: false, reason: '该会话已被另一个工作区记账，不能重复归属' };
+    }
     return { attached: false, reason: messageOf(error) };
   }
 }

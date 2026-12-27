@@ -139,7 +139,12 @@ interface DshDesktopFilesService {
 interface DshSessionControllerService {
   /**
    * 创建或幂等收养一个普通会话。
-   * 传 `cwd` 且不传 `workspaceId` = 「有工作目录、但不绑定任何工作空间」——本插件的核心路径。
+   *
+   * `cwd` 与 `workspaceId` 互斥（0.4.0-rc.1 起宿主会直接拒绝同时传两者）：
+   *   - 传 `workspaceId`：在目标工作区的默认环境主目录里建会话，并由宿主把它挂进该工作区
+   *     （0.4 的新宿主走这条，省掉「建完再 attach」的窗口）；
+   *   - 只传 `cwd`：建一条「有工作目录、但不绑定任何工作空间」的会话（旧宿主走这条，
+   *     建完再由插件显式 `attachSession`）。
    */
   create(request: {
     cwd?: string;
@@ -181,6 +186,34 @@ interface DshSessionControllerService {
   ): Promise<{ opened: boolean }>;
 }
 
+/** 新会话的初始存储元数据（`SessionHeaderMeta` 里本插件用到的字段）。 */
+interface DshSessionMeta {
+  cwd?: string;
+  parentSession?: string;
+  /** 0.4 起 `ctx.agents.create()` 禁止带它；带历史的会话走 `sessionData.create()`。 */
+  isSeeded?: boolean;
+  agentPreset?: string;
+}
+
+/**
+ * `ctx.sessionData` — 会话可写数据的创建入口（DSH 0.4.0-rc.1 起）。
+ *
+ * 0.4 的 `ctx.agents.create()` 只接受空会话：带 `seed` / `inheritedEventCount` /
+ * `meta.isSeeded` 会在进入工厂前抛 `AGENT_INVALID_OPTIONS`。带历史的新会话要先用
+ * `sessionData.create(sessionId, meta, { seed, inheritedEventCount })` 取得可写数据，
+ * 再交给 `ctx.agents.createFromData(data, { agentOptions, setup })` 启动并发布。
+ */
+interface DshSessionDataService {
+  create(
+    sessionId: string,
+    meta?: DshSessionMeta,
+    options?: {
+      seed?: readonly Record<string, unknown>[];
+      inheritedEventCount?: number;
+    },
+  ): Promise<unknown>;
+}
+
 /** `ctx.agents` — agent 注册表与工厂（sessionController 不可用时的降级路径）。 */
 interface DshAgentsService {
   /**
@@ -196,17 +229,13 @@ interface DshAgentsService {
    *
    * 字段来自官方 `CreateAgentOptions`（`dsh-tool-cordis` 的 api-catalog）：
    * 只有 `sessionId` 必填，其余都是可选的；`seed` / `inheritedEventCount` / `meta.isSeeded` /
-   * `meta.parentSession` 正是官方 `sessionController.fork()` 用的那几项——本插件的「转正」
-   * 走同一条路，只把 `meta.cwd` 指向新家（fork 自己会填来源会话的旧 cwd）。
+    * `meta.parentSession` 正是旧宿主上官方 `sessionController.fork()` 用的那几项——本插件的
+    * 「转正」在旧宿主上走同一条路，只把 `meta.cwd` 指向新家。**0.4 起带种子调用会被宿主拒绝**
+    * （见 `DshSessionDataService` 与 `createFromData`）。
    */
   create(options: {
     sessionId: string;
-    meta?: {
-      cwd?: string;
-      parentSession?: string;
-      isSeeded?: boolean;
-      agentPreset?: string;
-    };
+    meta?: DshSessionMeta;
     seed?: readonly Record<string, unknown>[];
     inheritedEventCount?: number;
     agentOptions?: { provider: string; model: string };
@@ -216,6 +245,17 @@ interface DshAgentsService {
      */
     setup?: (agentCtx: unknown, agent: unknown) => void | Promise<void>;
   }): Promise<{ agent: { readonly id: string } }>;
+  /**
+   * 启动一份新建、导入或 fork 得到的可写会话数据（DSH 0.3.0-rc.4 起）。
+   * 0.4 起带种子/继承历史的会话只能走这里；数据所有权在进入时转移。
+   */
+  createFromData?(
+    data: unknown,
+    options?: {
+      agentOptions?: { provider: string; model: string };
+      setup?: (agentCtx: unknown, agent: unknown) => void | Promise<void>;
+    },
+  ): Promise<unknown>;
   get(id: string): unknown;
 }
 
@@ -282,16 +322,24 @@ interface DshSessionsService {
  */
 interface DshWorkspaceEntity {
   readonly id: string;
-  /** realpath 归一化后的路径——会话 cwd 必须与它**完全相等**才能挂载。 */
-  readonly path: string;
+  /**
+   * 旧宿主（≤0.3.x）上的 realpath 归一化路径；0.4 起工作区记录不再自带目录。
+   * 读取目录一律走 `workspaceDirectory()`：新宿主用 `defaultEnvironmentId` 查
+   * `environments.mainDirectory()`，只有旧宿主才退回这个字段。
+   */
+  readonly path?: string;
+  /** 0.4 起：工作区拥有的默认环境 id；新会话从这个环境的主目录起步。旧宿主没有。 */
+  readonly defaultEnvironmentId?: string;
   readonly title: string;
   readonly sessionIds: string[];
   /** 设置节点标题（本插件不调用它；节点名默认就是目录 basename，改名交给用户/官方 UI）。 */
   setTitle(title: string): Promise<void>;
   /**
    * 把一个已存在的会话挂进本工作区。
-   * **硬约束**：会话 `header.cwd` 的 realpath 必须等于 `workspace.path`，否则抛错——
-   * 这就是为什么「一个容器工作区 + 多个各自带 cwd 的子会话」在 DSH 里无法表达。
+    *
+    * 旧宿主：会话 `header.cwd` 的 realpath 必须等于工作区路径，否则抛错。
+    * 0.4 起：不再比较目录；任何已存在且未被其他工作区记账的会话都能加入，已被另一个
+    * 工作区记账的会话会以 `WorkspaceSessionOwnedError`（code `WORKSPACE_SESSION_OWNED`）被拒绝。
    */
   attachSession(sessionId: string): Promise<void>;
 }
@@ -299,13 +347,23 @@ interface DshWorkspaceEntity {
 interface DshWorkspaceRegistryService {
   /** 路径必须已存在（内部 realpath 归一化；不存在会 ENOENT）。 */
   create(path: string, title?: string): Promise<DshWorkspaceEntity>;
+  /** 0.4 起的环境存储：工作区默认环境的主目录从这里读；旧宿主没有。 */
+  readonly environments?: {
+    mainDirectory(environmentId: string): string;
+  };
   get(id: string): DshWorkspaceEntity | undefined;
   list(): DshWorkspaceEntity[];
   /** 删除注册表记录（不删目录、不删会话日志）。 */
   delete(id: string): Promise<boolean>;
   resolveByPath(path: string): Promise<DshWorkspaceEntity | undefined>;
-  /** 归档会话（清理任务时顺带把它的会话收进归档，而不是丢在「未分组」）。 */
-  archiveSession(sessionId: string): Promise<void>;
+  /**
+   * 归档会话（清理任务时顺带把它的会话收进归档，而不是丢在「未分组」）。
+   *
+   * 0.4 起会话还有活动（运行中的回合、任务、子 agent 等）时默认拒绝归档；传
+   * `{ stopActivity: true }` 会跳过活动检查，并先经 `workspace/session-stop` 停掉它的工作。
+   * 旧宿主忽略第二个参数。
+   */
+  archiveSession(sessionId: string, options?: { stopActivity?: boolean }): Promise<void>;
 }
 
 /* 说明：本插件**不使用** `ctx.sessionTitle`。
@@ -356,6 +414,8 @@ interface DshContextMenuTarget {
   readonly value: { readonly workspaceId?: string; readonly displayTitle?: string };
 }
 interface DshContextMenuContribution {
+  /** 0.4 起必填：同一 target 内的贡献 id（菜单项内部 id 以它为前缀）。 */
+  readonly id: string;
   readonly target: 'workspace' | string;
   readonly order: number;
   resolve(

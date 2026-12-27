@@ -1,11 +1,11 @@
 /**
  * dsh-temptask — 「把一段已完成的对话变成新会话的种子」（官方 fork 语义的最小实现）。
  *
- * 为什么需要它：DSH 里工作区分组**就是 cwd 的函数**（`WorkspaceEntity.attachSession` 硬校验
- * 会话 header 的 cwd realpath 等于工作区路径），而会话 header 一旦落盘就**没有任何官方
- * 入口可以改写 cwd**（全库没有 setCwd/updateHeader；JSONL 存储是仅追加的，已提交帧绝不重写）。
+ * 为什么需要它：会话头里的 cwd 属于会话身份的一部分，一旦落盘就**没有任何官方入口可以
+ * 改写**（全库没有 setCwd/updateHeader；JSONL 存储是仅追加的，已提交帧绝不重写）。
  * 所以「把对话搬进新工作区」唯一不触碰别家存储的做法，就是官方 fork 自己那套：
  * 把来源会话的**事件前缀**当作新会话的 `seed`，配上**新的 cwd** 重建一条会话。
+ * （0.4 起工作区成员关系改为显式挂账、不再比对 cwd，但新会话的 cwd 仍应指向新家目录。）
  *
  * 与官方的差异只有一个：官方 `sessionController.fork()` 把子会话的 cwd 固定成
  * `source.header.cwd`（`dsh-api-session-controller/lib/index.js` 的 `meta: {...cwd: source.header.cwd}`），
