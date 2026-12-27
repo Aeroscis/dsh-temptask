@@ -4,6 +4,28 @@
 
 发布渠道：npm [`@aeroscis/dsh-temptask`](https://www.npmjs.com/package/@aeroscis/dsh-temptask) · 源码 <https://github.com/Aeroscis/dsh-temptask>
 
+## [Unreleased]
+
+### 兼容：DSH 0.4.0-rc.1
+
+- **工作区存储 v3（环境主目录）**：0.4 起工作区实体不再有 `.path` / `.status()`，主目录改为
+  `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`；插件新增
+  兼容读取（旧宿主退回 `workspace.path`），任务记录的路径仍是归一化后的真实主目录。
+- **会话归属改为显式账目**：0.4 上新建/打开任务走 `sessionController.create({ workspaceId })`，
+  由宿主在工作区主目录建会话并自动挂进账目；旧宿主继续 `create({ cwd })` + `attachSession`。
+  复用已有会话时若它已被别的工作区记账，插件不抢归属并在 `/state` 告警。
+  清理/转正归档会话时传 `stopActivity: true`，活动中的会话也能按策略归档。
+- **转正复刻历史改走 0.4 的会话数据 API**：0.4 的 `agents.create()` 只接受空会话，带 `seed` /
+  `inheritedEventCount` / `meta.isSeeded` 会抛 `AGENT_INVALID_OPTIONS`；逐条复刻改为
+  `sessionData.create(..., { seed, inheritedEventCount })` → `agents.createFromData(...)`，
+  旧宿主仍走 `agents.create({ seed })`。
+- **客户端适配**：工作区右键菜单贡献补上 0.4 要求的 `id`；官方目录选择器先查 0.4 的
+  `remote:directoryPicker` 关联服务键，旧宿主回退 `remote.directoryPicker` 与
+  `ctx.get('remote').directoryPicker`。
+- **接口清单与基线**：`dsh-surfaces.json` 补 `workspaceRegistry.environments`、
+  `agents.createFromData`、`sessionData.create`；`engines.dsh` 与 peer 范围加 `^0.4.0-0`，
+  `package-lock.json` 同步根清单；`dsh-baseline.json` 推进到 0.4.0-rc.1。
+
 ## [0.8.2] — 2026-12-16
 
 ### 修复
