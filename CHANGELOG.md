@@ -4,7 +4,7 @@
 
 发布渠道：npm [`@aeroscis/dsh-temptask`](https://www.npmjs.com/package/@aeroscis/dsh-temptask) · 源码 <https://github.com/Aeroscis/dsh-temptask>
 
-## [Unreleased]
+## [0.8.2] — 2026-12-28
 
 ### 兼容：DSH 0.4.0-rc.1
 
@@ -25,8 +25,6 @@
 - **接口清单与基线**：`dsh-surfaces.json` 补 `workspaceRegistry.environments`、
   `agents.createFromData`、`sessionData.create`；`engines.dsh` 与 peer 范围加 `^0.4.0-0`，
   `package-lock.json` 同步根清单；`dsh-baseline.json` 推进到 0.4.0-rc.1。
-
-## [0.8.2] — 2026-12-16
 
 ### 修复
 
