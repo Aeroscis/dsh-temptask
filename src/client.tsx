@@ -2762,6 +2762,139 @@ function PromotePanel(props: PromotePanelProps): React.ReactElement {
 
 /* ─────────────────────────── 常驻守护组件 ─────────────────────────── */
 
+const STATE_POLL_INTERVAL_MS = 2500;
+/** 连续无交互超过该窗口后暂停后台轮询，避免后台空转及永久续期反向代理/SSO 空闲会话。 */
+const STATE_POLL_IDLE_MS = 30_000;
+
+interface StatePollerDoc {
+  readonly visibilityState?: string;
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+}
+
+interface StatePollerWin {
+  addEventListener(type: string, listener: () => void, options?: AddEventListenerOptions): void;
+  removeEventListener(type: string, listener: () => void, options?: EventListenerOptions): void;
+  setInterval(handler: () => void, timeout?: number): number;
+  clearInterval(id: number | undefined): void;
+}
+
+interface StatePollerOptions {
+  runtime: Runtime;
+  cache?: StateCache;
+  intervalMs?: number;
+  idleMs?: number;
+  now?: () => number;
+  doc?: StatePollerDoc;
+  win?: StatePollerWin;
+}
+
+/**
+ * `/state` 轮询控制器（按页面可见性 + 用户交互活跃窗口门控）：
+ *   - 页面可见挂载时立即拉一次以预热右键菜单缓存，并在活跃窗口（默认 30s）内保持 2.5s 轮询；
+ *   - 标签页切到后台（`visibilityState === 'hidden'`）或连续无键鼠/焦点交互超过 `idleMs` 时，
+ *     清除定时器停止发送 HTTP 请求（既省后台唤醒，也不干扰前置网关/SSO 的空闲登出计时）；
+ *   - 标签页回到前台或用户再次交互时，立刻补拉一次并恢复活跃窗口轮询。
+ */
+function startStatePoller(options: StatePollerOptions): () => void {
+  const { runtime, cache } = options;
+  const intervalMs = options.intervalMs ?? STATE_POLL_INTERVAL_MS;
+  const idleMs = options.idleMs ?? STATE_POLL_IDLE_MS;
+  const now = options.now ?? Date.now;
+  const doc: StatePollerDoc | undefined =
+    options.doc ?? (typeof document === 'undefined' ? undefined : document);
+  const win: StatePollerWin | undefined =
+    options.win ?? (typeof window === 'undefined' ? undefined : window);
+
+  let alive = true;
+  let busy = false;
+  let timer: number | undefined;
+  let lastActiveAt = now();
+  let lastTickAt = 0;
+
+  const isHidden = (): boolean => doc?.visibilityState === 'hidden';
+
+  const stopTimer = (): void => {
+    if (timer !== undefined) {
+      win?.clearInterval(timer);
+      timer = undefined;
+    }
+  };
+
+  const tick = async (): Promise<void> => {
+    if (busy || !alive || isHidden()) return;
+    busy = true;
+    lastTickAt = now();
+    try {
+      const result = await call<TemptaskState>('/state', 'GET');
+      if (alive && result.ok) {
+        const value = result as unknown as TemptaskState;
+        cache?.set(value);
+        const pending = value.pendingOpen;
+        if (pending !== undefined) {
+          runtime.openSession(pending.sessionId);
+          await call('/ack-open', 'POST', {});
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  };
+
+  const ensureTimer = (): void => {
+    if (!alive || win === undefined || timer !== undefined || isHidden()) return;
+    timer = win.setInterval(() => {
+      if (!alive || isHidden() || now() - lastActiveAt >= idleMs) {
+        stopTimer();
+        return;
+      }
+      void tick();
+    }, intervalMs);
+  };
+
+  const onActivity = (): void => {
+    if (!alive || isHidden()) return;
+    const current = now();
+    lastActiveAt = current;
+    if (timer === undefined) {
+      if (current - lastTickAt >= intervalMs) void tick();
+      ensureTimer();
+    }
+  };
+
+  const onVisibilityChange = (): void => {
+    if (!alive) return;
+    if (isHidden()) {
+      stopTimer();
+      return;
+    }
+    lastActiveAt = now();
+    void tick();
+    ensureTimer();
+  };
+
+  // 用 capture 阶段：聊天编辑器/斜杠菜单及本插件行都会 stopPropagation，且 focus 不冒泡。
+  const activityEvents = ['keydown', 'pointerdown', 'focus'] as const;
+  doc?.addEventListener('visibilitychange', onVisibilityChange);
+  for (const event of activityEvents) {
+    win?.addEventListener(event, onActivity, { capture: true, passive: true });
+  }
+
+  if (!isHidden()) {
+    void tick();
+    ensureTimer();
+  }
+
+  return () => {
+    alive = false;
+    stopTimer();
+    doc?.removeEventListener('visibilitychange', onVisibilityChange);
+    for (const event of activityEvents) {
+      win?.removeEventListener(event, onActivity, { capture: true });
+    }
+  };
+}
+
 /**
  * 常驻（注册在 shell.overlay，渲染 null）。
  *
@@ -2769,39 +2902,13 @@ function PromotePanel(props: PromotePanelProps): React.ReactElement {
  * 一个请求，真正把会话切到前台必须由页面来做。会话刚创建时客户端可能还没收到会话列表更新，
  * 所以这里带重试（见 runtime.openSession）。
  *
- * 顺带一提：这条 2.5s 的轮询同时是 `/state` **共享快照**（StateCache）的唯一刷新源——
- * 工作区右键菜单要按 `workspaceId` 反查"这个节点是不是临时任务"，就靠它。
+ * 顺带一提：这条轮询同时是 `/state` **共享快照**（StateCache）的刷新源——
+ * 工作区右键菜单要按 `workspaceId` 反查"这个节点是不是临时任务"，就靠它；
+ * 后台与空闲停表见 `startStatePoller`。
  */
 function PendingOpenWatcher(props: { runtime: Runtime; cache?: StateCache }): null {
   const { runtime, cache } = props;
-  React.useEffect(() => {
-    let alive = true;
-    let busy = false;
-    const tick = async (): Promise<void> => {
-      if (busy) return;
-      busy = true;
-      try {
-        const result = await call<TemptaskState>('/state', 'GET');
-        if (alive && result.ok) {
-          const value = result as unknown as TemptaskState;
-          cache?.set(value);
-          const pending = value.pendingOpen;
-          if (pending !== undefined) {
-            runtime.openSession(pending.sessionId);
-            await call('/ack-open', 'POST', {});
-          }
-        }
-      } finally {
-        busy = false;
-      }
-    };
-    const timer = setInterval(() => void tick(), 2500);
-    void tick();
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [runtime, cache]);
+  React.useEffect(() => startStatePoller({ runtime, cache }), [runtime, cache]);
   return null;
 }
 
@@ -3269,6 +3376,7 @@ const plugin: TemptaskClientPlugin = {
     TaskSettingsPanel,
     CleanDialog,
     PendingOpenWatcher,
+    startStatePoller,
     SettingsSection,
     createTray,
     labelOf,
