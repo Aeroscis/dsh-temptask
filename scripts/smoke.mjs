@@ -525,6 +525,7 @@ function createStubContext(state) {
   };
 
   const webServer = {
+    ...(typeof state.webServerHost === 'string' ? { host: state.webServerHost } : {}),
     register(route) {
       routes.set(route.path, route);
       return () => routes.delete(route.path);
@@ -588,6 +589,7 @@ function createStubContext(state) {
         case 'configEditor':
           return configEditor;
         case 'connection':
+          return state.connection;
         case 'settings':
           return undefined;
         default:
@@ -2162,6 +2164,132 @@ try {
           (entry) => entry.workspaceId === promoted.workspaceId && entry.sessionId === seeded.sessionId,
         ),
         '复刻出的会话要挂进新工作区',
+      );
+    });
+  }
+
+  /* HTTP 路由鉴权：0.3/0.4 WebServer 传入 peer（仅放行 owner），0.2.x 走 connection.admit */
+  {
+    const invokeRaw = async (routeMap, path, headers, peer) => {
+      const route = routeMap.get(path);
+      assert.ok(route !== undefined, `route ${path} 未注册`);
+      const res = makeResponse();
+      await route.handler(
+        {
+          method: 'GET',
+          headers,
+          async *[Symbol.asyncIterator]() {},
+        },
+        res,
+        peer,
+      );
+      return res.state;
+    };
+
+    const peerHost = createStubContext(newState());
+    plugin.apply(peerHost.ctx, {
+      rootDir,
+      dataDir: join(workspace, 'peer-auth-data'),
+      autoCleanDays: 0,
+    });
+    const ownerOk = await invokeRaw(
+      peerHost.routes,
+      `${API}/state`,
+      { host: '10.0.0.5:3000' },
+      { principal: { kind: 'owner' }, signal: new AbortController().signal },
+    );
+    const guestDenied = await invokeRaw(
+      peerHost.routes,
+      `${API}/state`,
+      { host: '127.0.0.1:43120' },
+      { principal: { kind: 'guest' }, signal: new AbortController().signal },
+    );
+    const abortedController = new AbortController();
+    abortedController.abort();
+    const abortedDenied = await invokeRaw(
+      peerHost.routes,
+      `${API}/state`,
+      { host: '127.0.0.1:43120' },
+      { principal: { kind: 'owner' }, signal: abortedController.signal },
+    );
+    const missingHostDenied = await invokeRaw(peerHost.routes, `${API}/state`, {}, undefined);
+    check('0.3/0.4 HTTP 路由：WebServer 已准入的 owner 放行，非 owner / 已销毁 Peer / 缺 Host 拒绝', () => {
+      assert.equal(ownerOk.status, 200, `已准入 owner 不应被自建 Host 白名单误拒：${ownerOk.body}`);
+      assert.equal(guestDenied.status, 403, `非 owner Peer 必须拒绝：${guestDenied.body}`);
+      assert.equal(abortedDenied.status, 401, `已销毁 Peer 必须拒绝：${abortedDenied.body}`);
+      assert.equal(missingHostDenied.status, 403, `缺 Host 请求必须拒绝：${missingHostDenied.body}`);
+    });
+
+    const admitHost = createStubContext(
+      newState({
+        connection: {
+          trustedHosts: ['example.com'],
+          admit(req) {
+            const token = req.headers['x-test-auth'];
+            if (token === 'owner') {
+              return { peer: { principal: { kind: 'owner' }, signal: new AbortController().signal } };
+            }
+            if (token === 'guest') {
+              return { peer: { principal: { kind: 'guest' }, signal: new AbortController().signal } };
+            }
+            if (token === 'untrusted') return { rejection: 403 };
+            return { rejection: 401 };
+          },
+        },
+      }),
+    );
+    plugin.apply(admitHost.ctx, {
+      rootDir,
+      dataDir: join(workspace, 'admit-auth-data'),
+      autoCleanDays: 0,
+    });
+    const unauth = await invokeRaw(admitHost.routes, `${API}/state`, { host: 'example.com' }, undefined);
+    const untrusted = await invokeRaw(
+      admitHost.routes,
+      `${API}/state`,
+      { host: 'evil.example', 'x-test-auth': 'untrusted' },
+      undefined,
+    );
+    const nonOwner = await invokeRaw(
+      admitHost.routes,
+      `${API}/state`,
+      { host: '127.0.0.1:3080', 'x-test-auth': 'guest' },
+      undefined,
+    );
+    const admittedOwner = await invokeRaw(
+      admitHost.routes,
+      `${API}/state`,
+      { host: 'example.com:8443', 'x-test-auth': 'owner' },
+      undefined,
+    );
+    const unauthWrongMethod = await invokeRaw(
+      admitHost.routes,
+      `${API}/create`,
+      { host: 'example.com' },
+      undefined,
+    );
+    const bootingCarrier = createStubContext(newState({ webServerHost: '127.0.0.1' }));
+    plugin.apply(bootingCarrier.ctx, {
+      rootDir,
+      dataDir: join(workspace, 'booting-auth-data'),
+      autoCleanDays: 0,
+    });
+    const bootingUnavailable = await invokeRaw(
+      bootingCarrier.routes,
+      `${API}/state`,
+      { host: '127.0.0.1:3080' },
+      undefined,
+    );
+    check('0.2.x HTTP 路由：未传入 peer 时调 connection.admit 校验凭据并要求 owner（鉴权未就绪时 503 拒绝）', () => {
+      assert.equal(unauth.status, 401, `未携带凭据应返回 401：${unauth.body}`);
+      assert.equal(unauthWrongMethod.status, 401, `未授权请求不应先暴露 405 方法检查：${unauthWrongMethod.body}`);
+      assert.equal(untrusted.status, 403, `不可信来源应返回 403：${untrusted.body}`);
+      assert.equal(nonOwner.status, 403, `非 owner 凭据应返回 403：${nonOwner.body}`);
+      assert.equal(admittedOwner.status, 200, `connection.admit 放行的 owner 应返回 200：${admittedOwner.body}`);
+      assert.equal(
+        bootingUnavailable.status,
+        503,
+        `真实 WebServer 载体上 connection 尚未就绪时必须 fail-closed 返回 503：${bootingUnavailable.body}`,
       );
     });
   }
