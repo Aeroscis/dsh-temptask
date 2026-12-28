@@ -63,6 +63,22 @@ interface DshCommandsService {
   register(definition: DshCommandDefinition): () => void;
 }
 
+/** `WebServer` / `connection.admit` 已认证的 Peer 身份（只读本插件需要的最小字段）。 */
+interface DshPeerLike {
+  readonly principal?: { readonly kind?: string };
+  readonly signal?: AbortSignal;
+}
+
+/** `ctx.connection` 的最小准入面（0.2.x `WebServer` 未向路由传 `peer` 时由路由显式调用）。 */
+type DshPeerAdmission =
+  | { readonly peer: DshPeerLike }
+  | { readonly rejection: 401 | 403 | 503 };
+
+interface DshConnectionService {
+  readonly trustedHosts?: unknown;
+  admit?(req: import('node:http').IncomingMessage): DshPeerAdmission;
+}
+
 /** `ctx.webServer` — 浏览器 HTTP 载体。 */
 interface DshWebRoute {
   kind: 'exact' | 'prefix';
@@ -70,9 +86,12 @@ interface DshWebRoute {
   handler(
     req: import('node:http').IncomingMessage,
     res: import('node:http').ServerResponse,
+    peer?: DshPeerLike,
   ): void | Promise<void>;
 }
 interface DshWebServerService {
+  /** 真实 `@deepseek-ai/dsh-host-webserver` 监听地址（离线最小测试桩不带该字段）。 */
+  readonly host?: string;
   register(route: DshWebRoute): () => void;
 }
 

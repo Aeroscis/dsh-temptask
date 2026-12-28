@@ -6,11 +6,12 @@
  * dshmarket 的 /dsh-market/* 就是这一套）。它只用公开 API，不需要 typert 生成物，
  * 也不会往全局注册任何新服务。
  *
- * 安全模型（与 DSH 自身 /api 围栏一致）：
- *   - 只接受 loopback authority（127.0.0.1 / localhost / [::1]），或宿主 `connection`
- *     服务声明的 trustedHosts；
- *   - `sec-fetch-site: cross-site` 一律拒绝（防 DNS rebinding）；
- *   - 带 Origin 的请求必须与 Host 同源；
+ * 安全模型（与 DSH 自身 `/api` 精确路由一致）：
+ *   - 0.3+ `WebServer` 默认 `auth: 'required'`，由宿主完成来源检查与凭据认证并传入 `peer`，
+ *     本插件仅放行未销毁的 `owner` Peer（拒绝共享连接等非 owner 身份）；
+ *   - 0.2.x `WebServer` 不做前置鉴权，由本路由调 `ctx.connection.admit(req)` 验权并核对 `owner`
+ *     （真实载体上 `connection` 未就绪时 fail-closed 返回 503）；
+ *   - 无宿主载体的离线测试桩退回 loopback/trustedHosts + 非 cross-site + 同源 `Origin` 围栏；
  *   - 变更类接口只接受 POST，且破坏性操作要求显式 confirm。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -34,14 +35,16 @@ export interface RouteHost {
   ): Promise<ApiResult<{ config: TemptaskConfig; note?: string }>>;
   /** 在宿主文件管理器里打开任务根目录（能力不足时返回 opened:false + 原因）。 */
   openRoot(): Promise<{ opened: boolean; path: string; reason?: string }>;
-  /** 宿主声明的额外可信 authority。 */
+  /** 0.2.x 宿主连接准入（0.3+ 已由 WebServer 前置准入并传入 peer；无 connection 服务时返回 undefined）。 */
+  admit?(req: IncomingMessage): DshPeerAdmission | undefined;
+  /** 宿主声明的额外可信 authority（无 connection.admit 的离线桩降级用）。 */
   trustedHosts(): string[];
   log(level: 'info' | 'warn' | 'error', message: string): void;
 }
 
 export interface TemptaskRoute {
   path: string;
-  handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
+  handle(req: IncomingMessage, res: ServerResponse, peer?: DshPeerLike): Promise<void>;
 }
 
 /* ─────────────────────────── HTTP 工具 ─────────────────────────── */
@@ -91,15 +94,14 @@ function isLoopbackAuthority(host: string): boolean {
   return name === '127.0.0.1' || name === 'localhost' || name === '[::1]';
 }
 
-/** 请求是否可信（同源 + 非跨站 + loopback/已声明 authority）。 */
+/** 请求是否可信（无宿主鉴权服务时的同源 + loopback/trustedHosts 兜底围栏）。 */
 function isTrustedRequest(req: IncomingMessage, trustedHosts: string[]): boolean {
   const host = req.headers.host;
-  if (typeof host === 'string' && host.length > 0) {
-    const trusted =
-      isLoopbackAuthority(host) ||
-      trustedHosts.some((entry) => entry.toLowerCase() === host.toLowerCase());
-    if (!trusted) return false;
-  }
+  if (typeof host !== 'string' || host.length === 0) return false;
+  const trusted =
+    isLoopbackAuthority(host) ||
+    trustedHosts.some((entry) => entry.toLowerCase() === host.toLowerCase());
+  if (!trusted) return false;
   if (req.headers['sec-fetch-site'] === 'cross-site') return false;
 
   const origin = req.headers.origin;
@@ -110,6 +112,30 @@ function isTrustedRequest(req: IncomingMessage, trustedHosts: string[]): boolean
   } catch {
     return false;
   }
+}
+
+function authorizePeer(peer: DshPeerLike): 200 | 401 | 403 {
+  if (peer.signal?.aborted === true) return 401;
+  return peer.principal?.kind === 'owner' ? 200 : 403;
+}
+
+/**
+ * 校验请求身份（仅允许宿主 owner）：
+ *   1. 0.3+ WebServer 默认 auth='required'，已完成来源与凭据校验并传入 peer → 仅核对 owner；
+ *   2. 0.2.x WebServer 不做前置鉴权（peer 为空） → 调 connection.admit 校验来源与凭据并核对 owner；
+ *   3. 离线测试桩等无 connection 服务的环境 → 退回同源与 Host 白名单围栏。
+ */
+function authorizeRequest(
+  req: IncomingMessage,
+  peer: DshPeerLike | undefined,
+  host: RouteHost,
+): 200 | 401 | 403 | 503 {
+  if (peer !== undefined) return authorizePeer(peer);
+  const admission = host.admit?.(req);
+  if (admission !== undefined) {
+    return 'rejection' in admission ? admission.rejection : authorizePeer(admission.peer);
+  }
+  return isTrustedRequest(req, host.trustedHosts()) ? 200 : 403;
 }
 
 /** 统一异常 → ApiError，保证接口永远返回 JSON。 */
@@ -130,19 +156,25 @@ export function createRoutes(host: RouteHost): TemptaskRoute[] {
   ): TemptaskRoute {
     return {
       path,
-      async handle(req, res) {
+      async handle(req, res, peer) {
         try {
+          const authStatus = authorizeRequest(req, peer, host);
+          if (authStatus !== 200) {
+            sendJson(res, authStatus, {
+              ok: false,
+              code: ERROR_CODES.badRequest,
+              message:
+                authStatus === 401
+                  ? 'unauthorized：缺少有效的宿主会话凭据'
+                  : authStatus === 503
+                    ? 'service unavailable：宿主鉴权服务暂不可用'
+                    : 'forbidden：仅允许宿主 owner 或可信同源访问',
+            });
+            return;
+          }
           if ((req.method ?? 'GET').toUpperCase() !== method) {
             res.setHeader('allow', method);
             sendJson(res, 405, { ok: false, code: ERROR_CODES.badRequest, message: `本接口只接受 ${method}` });
-            return;
-          }
-          if (!isTrustedRequest(req, host.trustedHosts())) {
-            sendJson(res, 403, {
-              ok: false,
-              code: ERROR_CODES.badRequest,
-              message: 'untrusted origin：请求来源不是本机回环或已声明的 authority',
-            });
             return;
           }
 

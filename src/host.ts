@@ -298,7 +298,7 @@ export function apply(ctx: DshContext, config?: unknown): void {
       };
     },
     trustedHosts: () => {
-      const connection = ctx.get<{ trustedHosts?: unknown }>('connection');
+      const connection = ctx.get<DshConnectionService>('connection');
       const hosts = connection?.trustedHosts;
       return Array.isArray(hosts) ? hosts.filter((host): host is string => typeof host === 'string') : [];
     },
@@ -308,12 +308,22 @@ export function apply(ctx: DshContext, config?: unknown): void {
   ctx.inject(['webServer'], (sctx) => {
     const webServer = sctx.get<DshWebServerService>('webServer');
     if (webServer === undefined) return;
-    const routes = createRoutes(routeHost);
+    // 真实 WebServer 载体（0.2.x~0.4.x 均暴露 string 类型的 host）：若 0.2.x 上 connection 尚在异步启动或重载，
+    // 必须与 0.3+ WebServer.authorize 一样 fail-closed 返回 503，不能落入免凭据的离线桩兜底。
+    const isRealWebServer = typeof webServer.host === 'string';
+    const routes = createRoutes({
+      ...routeHost,
+      admit: (req) => {
+        const connection = ctx.get<DshConnectionService>('connection');
+        if (typeof connection?.admit === 'function') return connection.admit(req);
+        return isRealWebServer ? { rejection: 503 } : undefined;
+      },
+    });
     const disposers = routes.map((route) =>
       webServer.register({
         kind: 'exact',
         path: route.path,
-        handler: (req, res) => route.handle(req, res),
+        handler: (req, res, peer) => route.handle(req, res, peer),
       }),
     );
     log('info', `已挂载 ${routes.length} 条 HTTP 路由（${API_PREFIX}/*）`);
