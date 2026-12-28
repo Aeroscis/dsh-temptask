@@ -24,6 +24,7 @@ import plugin, * as entry from '../lib/index.js';
 import * as configModule from '../lib/config.js';
 import * as describeModule from '../lib/describe.js';
 import * as seedModule from '../lib/seed.js';
+import { TaskStoreFile } from '../lib/store.js';
 
 /** host 半边报的版本必须等于包自己的版本（src/host.ts 现在从 package.json 现读）。 */
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -2163,6 +2164,60 @@ try {
         ),
         '复刻出的会话要挂进新工作区',
       );
+    });
+  }
+
+  /* TaskStoreFile.refresh：磁盘元数据未变时跳过 readFile/JSON.parse，跨进程更新或删除仍即时可见 */
+  {
+    const statFile = join(workspace, 'stat-store', 'tasks.json');
+    let reads = 0;
+    const storeA = new TaskStoreFile(statFile, rootDir, {
+      readText: async (target) => {
+        reads += 1;
+        return await readFile(target, 'utf8');
+      },
+    });
+    const storeB = new TaskStoreFile(statFile, rootDir);
+    await storeB.mutate((draft) => {
+      draft.tasks.push({
+        id: 'task-stat-1',
+        dirName: '2026-12-28-10-00-00',
+        path: join(rootDir, '2026-12-28-10-00-00'),
+        createdAt: 1,
+        status: 'active',
+      });
+    });
+
+    await storeA.load(rootDir);
+    assert.equal(reads, 1);
+    assert.equal(storeA.list().length, 1);
+
+    await storeA.refresh();
+    await storeA.refresh();
+    const readsWhileIdle = reads;
+
+    await storeB.mutate((draft) => {
+      draft.tasks.push({
+        id: 'task-stat-2',
+        dirName: '2026-12-28-10-00-01',
+        path: join(rootDir, '2026-12-28-10-00-01'),
+        createdAt: 2,
+        status: 'closed',
+      });
+    });
+    await storeA.refresh();
+    const countAfterExternalWrite = storeA.list().length;
+    const readsAfterExternalWrite = reads;
+
+    await rm(statFile, { force: true });
+    await storeA.refresh();
+    const countAfterRemove = storeA.list().length;
+
+    check('TaskStoreFile.refresh：文件未变时不重复读盘，外部改写或删除仍如实同步', () => {
+      assert.equal(readsWhileIdle, 1, `文件未变时 refresh 不应重复 readFile，实际读了 ${readsWhileIdle} 次`);
+      assert.equal(countAfterExternalWrite, 2, '另一个进程原子更新后 refresh 必须读到新记录');
+      assert.equal(readsAfterExternalWrite, 2);
+      assert.equal(countAfterRemove, 0, '文件被删除后 refresh 应清空内存缓存');
     });
   }
 

@@ -1704,4 +1704,142 @@ check('ZH / EN 两个词典 key 完全对齐（漏一条就是半截中文半截
   assert.equal(internals.EN.promote, 'Promote…');
 });
 
+await checkAsync(
+  'PendingOpenWatcher 轮询门控：后台标签页与空闲超期停轮询（不续期反代空闲会话），交互或回前台即时唤醒',
+  async () => {
+    assert.equal(typeof internals.startStatePoller, 'function', '缺少 startStatePoller');
+    const prevFetch = globalThis.fetch;
+    try {
+      let nowMs = 1_000;
+      let visibility = 'hidden';
+      let stateCalls = 0;
+      let ackCalls = 0;
+      let pendingSessionId = undefined;
+      const openedSessions = [];
+      const docListeners = new Map();
+      const winListeners = new Map();
+      const intervals = new Map();
+      let nextTimerId = 1;
+
+      globalThis.fetch = async (url, init) => {
+        if (String(url).endsWith('/state')) {
+          stateCalls += 1;
+          const payload = {
+            ok: true,
+            pluginVersion: packageJson.version,
+            rootDir: '/tmp/tt',
+            dataFile: '/tmp/tt/tasks.json',
+            configSource: 'defaults',
+            config: { rootDir: '/tmp/tt', autoCleanDays: 0, dataDir: '/tmp/tt', onDeleteSessions: 'archive' },
+            tasks: [],
+            warnings: [],
+            capabilities: {
+              sessionController: true,
+              agents: true,
+              settings: true,
+              webServer: true,
+              commands: true,
+              workspaceRegistry: true,
+              canOpenPath: false,
+            },
+            sideSessionDetected: false,
+            now: nowMs,
+            home: '/tmp',
+            ...(pendingSessionId === undefined
+              ? {}
+              : { pendingOpen: { taskId: 't1', sessionId: pendingSessionId, at: nowMs } }),
+          };
+          return { ok: true, json: async () => payload };
+        }
+        if (String(url).endsWith('/ack-open') && init?.method === 'POST') {
+          ackCalls += 1;
+          pendingSessionId = undefined;
+          return { ok: true, json: async () => ({ ok: true }) };
+        }
+        throw new Error(`unexpected fetch: ${String(url)}`);
+      };
+
+      const cache = internals.createStateCache();
+      const dispose = internals.startStatePoller({
+        runtime: { ...runtime, openSession: (id) => openedSessions.push(id) },
+        cache,
+        intervalMs: 2500,
+        idleMs: 30_000,
+        now: () => nowMs,
+        doc: {
+          get visibilityState() {
+            return visibility;
+          },
+          addEventListener: (event, fn) => docListeners.set(event, fn),
+          removeEventListener: (event, fn) => {
+            if (docListeners.get(event) === fn) docListeners.delete(event);
+          },
+        },
+        win: {
+          addEventListener: (event, fn, options) => {
+            assert.equal(options?.capture, true, `${event} 监听必须走 capture 阶段，避免被输入框 stopPropagation 吞掉`);
+            winListeners.set(event, fn);
+          },
+          removeEventListener: (event, fn, options) => {
+            assert.equal(options?.capture, true, `${event} 卸载必须与注册一致带 capture: true`);
+            if (winListeners.get(event) === fn) winListeners.delete(event);
+          },
+          setInterval: (fn) => {
+            const id = nextTimerId++;
+            intervals.set(id, fn);
+            return id;
+          },
+          clearInterval: (id) => intervals.delete(id),
+        },
+      });
+
+      const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+      await flush();
+      assert.equal(stateCalls, 0, '后台隐藏标签页挂载时不发 /state，也不启动定时器');
+      assert.equal(intervals.size, 0);
+
+      // 切回前台：立刻拉一次并启动定时器，同时消费 pendingOpen
+      visibility = 'visible';
+      pendingSessionId = 'session-from-cmd';
+      docListeners.get('visibilitychange')();
+      await flush();
+      assert.equal(stateCalls, 1);
+      assert.equal(ackCalls, 1);
+      assert.deepEqual(openedSessions, ['session-from-cmd']);
+      assert.equal(intervals.size, 1);
+
+      // 活跃窗口内（< 30s）正常按周期轮询
+      nowMs += 2500;
+      for (const fn of [...intervals.values()]) fn();
+      await flush();
+      assert.equal(stateCalls, 2);
+
+      // 超过 30s 无任何交互：下一次定时器触发时自动停表，且不再发 HTTP 请求
+      nowMs += 30_000;
+      for (const fn of [...intervals.values()]) fn();
+      await flush();
+      assert.equal(stateCalls, 2, '进入空闲后不应再请求 /state（避免永久续期反代 SSO 会话）');
+      assert.equal(intervals.size, 0, '空闲后应清除 setInterval');
+
+      // 用户重新按键（例如准备输入 /temptask new 或右键菜单）：立刻唤醒拉一次并恢复定时器
+      nowMs += 5_000;
+      winListeners.get('keydown')();
+      await flush();
+      assert.equal(stateCalls, 3, '空闲后首次交互应立刻补拉一次 /state');
+      assert.equal(intervals.size, 1, '唤醒后重新挂上活跃窗口定时器');
+
+      // 切到后台立即停表
+      visibility = 'hidden';
+      docListeners.get('visibilitychange')();
+      assert.equal(intervals.size, 0, '切入后台应立即清除定时器');
+
+      dispose();
+      assert.equal(docListeners.size, 0);
+      assert.equal(winListeners.size, 0);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  },
+);
+
 console.log(`\n✅ client 全部 ${passed} 项通过`);

@@ -14,7 +14,7 @@
  * （读盘 → 变更 → rename，通常亚毫秒级）。再做重一点需要 OS 级文件锁或每任务一个文件，
  * 对本插件的使用频率不值得；如需更强保证，见 README「并发」一节。
  */
-import { copyFile, readFile } from 'node:fs/promises';
+import { copyFile, readFile, stat } from 'node:fs/promises';
 
 import { writeJsonAtomic } from './config.js';
 import type { Task, TaskStatus, TaskStore } from './types.js';
@@ -30,6 +30,17 @@ export interface LoadOutcome {
 export interface TaskStoreFileOptions {
   /** 运行期告警出口（清单损坏、记录无法解析等）。 */
   onWarning?: (message: string) => void;
+  /** 可选文本读取器（仅供测试观测实际读盘次数，默认 fs.readFile）。 */
+  readText?: (file: string) => Promise<string>;
+}
+
+async function readDiskStamp(file: string): Promise<string | 'missing' | undefined> {
+  try {
+    const info = await stat(file);
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : undefined;
+  }
 }
 
 /** 读盘结果。区分「文件不存在」与「文件损坏」，因为二者处理方式完全不同。 */
@@ -87,7 +98,12 @@ export class TaskStoreFile {
   /** 串行锁：每个变更/重读排在上一笔之后。 */
   private tail: Promise<unknown> = Promise.resolve();
 
+  /** 上次成功载入内存时的文件 stat 指纹；未变化时 refresh 跳过整文件读取与 JSON 解析。 */
+  private diskStamp: string | undefined;
+
   private readonly onWarning: ((message: string) => void) | undefined;
+
+  private readonly readText: (file: string) => Promise<string>;
 
   constructor(
     readonly file: string,
@@ -96,6 +112,7 @@ export class TaskStoreFile {
   ) {
     this.store = { version: TASK_STORE_VERSION, rootDir: initialRootDir, tasks: [] };
     this.onWarning = options.onWarning;
+    this.readText = options.readText ?? ((target) => readFile(target, 'utf8'));
   }
 
   private note(message: string): void {
@@ -132,13 +149,16 @@ export class TaskStoreFile {
    */
   async load(fallbackRootDir: string): Promise<LoadOutcome> {
     const warnings: string[] = [];
+    const stampBefore = await readDiskStamp(this.file);
     const read = await this.readFromDisk(fallbackRootDir);
 
     if (read.kind === 'ok') {
       this.store = read.store;
+      this.diskStamp = await this.settledStamp(stampBefore);
       return { warnings };
     }
 
+    this.diskStamp = undefined;
     if (read.kind === 'corrupt') {
       const backedUp = await this.backupCorrupt();
       const message = `${read.message}，已${backedUp ? `备份为 ${this.file}.bak 并` : ''}重建空清单`;
@@ -160,19 +180,30 @@ export class TaskStoreFile {
   /**
    * 运行期重读：让本进程看到别的进程（另一个 profile）写入的变更。
    *
-   * 不做时间窗节流——`/state` 的语义就是「界面看到的就是磁盘上的」，
-   * 而读取是一次原子 rename 后的整文件读（KB 级），成本远低于一次界面误导。
+   * 先通过 `stat` 比对 inode / 大小 / 修改时间：磁盘未发生任何变更时直接复用内存快照，
+   * 避免稳态轮询反复读盘与 JSON 解析；一旦另一个进程原子替换或删除文件，当次立即重读同步。
    * 损坏时只告警、不覆盖内存缓存，也不改动文件。
    */
   async refresh(): Promise<void> {
     await this.enqueue(async () => {
+      const stampBefore = await readDiskStamp(this.file);
+      if (stampBefore === 'missing') {
+        this.diskStamp = undefined;
+        this.store = { version: TASK_STORE_VERSION, rootDir: this.store.rootDir, tasks: [] };
+        return;
+      }
+      if (stampBefore !== undefined && stampBefore === this.diskStamp) return;
+
       const read = await this.readFromDisk(this.store.rootDir);
       if (read.kind === 'ok') {
         this.store = read.store;
+        this.diskStamp = await this.settledStamp(stampBefore);
       } else if (read.kind === 'missing') {
         // 文件被删掉了：磁盘是权威，本进程的缓存随之清空。
+        this.diskStamp = undefined;
         this.store = { version: TASK_STORE_VERSION, rootDir: this.store.rootDir, tasks: [] };
       } else {
+        this.diskStamp = undefined;
         this.note(`${read.message}（本次沿用内存中的清单，未改动文件）`);
       }
     });
@@ -187,6 +218,7 @@ export class TaskStoreFile {
    */
   async mutate<T>(mutate: (draft: TaskStore) => T | Promise<T>): Promise<T> {
     return this.enqueue(async () => {
+      const stampBefore = await readDiskStamp(this.file);
       const read = await this.readFromDisk(this.store.rootDir);
 
       let base: TaskStore;
@@ -210,6 +242,9 @@ export class TaskStoreFile {
       // 幂等写：内容没变就不落盘（例如 session/disposed 落在一个非任务会话上）。
       if (JSON.stringify(base) !== before) {
         await writeJsonAtomic(this.file, base);
+        this.diskStamp = await this.settledStamp();
+      } else {
+        this.diskStamp = read.kind === 'ok' ? await this.settledStamp(stampBefore) : undefined;
       }
       this.store = base;
       return result;
@@ -219,6 +254,7 @@ export class TaskStoreFile {
   /** 立即把当前内存态落盘（启动修复路径用）。 */
   async persist(): Promise<void> {
     await writeJsonAtomic(this.file, this.store);
+    this.diskStamp = await this.settledStamp();
   }
 
   /* ─────────────────────────── 内部 ─────────────────────────── */
@@ -233,6 +269,13 @@ export class TaskStoreFile {
     return run;
   }
 
+  /** 读盘前后指纹一致才缓存，避免读盘途中恰好发生并发替换而漏掉下一轮重读。 */
+  private async settledStamp(before?: string | 'missing'): Promise<string | undefined> {
+    const current = await readDiskStamp(this.file);
+    if (current === undefined || current === 'missing') return undefined;
+    return before === undefined || before === current ? current : undefined;
+  }
+
   /**
    * 读盘并校验。**绝不在这里写盘**：修复策略由调用方决定——
    * startup 备份并重建、write 备份后以内存为基准、peek 只告警。
@@ -240,7 +283,7 @@ export class TaskStoreFile {
   private async readFromDisk(fallbackRootDir: string): Promise<DiskRead> {
     let text: string;
     try {
-      text = await readFile(this.file, 'utf8');
+      text = await this.readText(this.file);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') return { kind: 'missing' };
