@@ -4,6 +4,12 @@
 
 发布渠道：npm [`@aeroscis/dsh-temptask`](https://www.npmjs.com/package/@aeroscis/dsh-temptask) · 源码 <https://github.com/Aeroscis/dsh-temptask>
 
+## 未发布
+
+### 兼容：DSH 0.4.0-rc.2
+
+- 在真实 0.4.0-rc.2 桌面运行时上用兼容探针核对：本插件依赖的服务、方法与插槽均未变化，`dsh-baseline.json` 推进到 0.4.0-rc.2，无需改动插件代码。
+
 ## [0.8.2] — 2026-12-28
 
 ### 兼容：DSH 0.4.0-rc.1
