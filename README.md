@@ -290,4 +290,4 @@ C:\Users\you\.dsh\dsh-temptask\2026-11-01-00-00-24
 
 ## License
 
-MIT
+[MITNC-1.0](LICENSE)
